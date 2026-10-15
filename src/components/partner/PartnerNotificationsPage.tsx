@@ -1,3 +1,4 @@
+import {BusinessNotificationLink} from '../BusinessNotificationLink';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Bell, BellRing, Check, CheckCheck, RefreshCw } from 'lucide-react';
 import {
@@ -114,6 +115,7 @@ export const PartnerNotificationsPage: React.FC<{ accentHex?: string }> = ({ acc
     <div data-partner-module="notifications" className="space-y-5">
       <PartnerToast message={notice.message} noticeId={notice.id} />
 
+      <BusinessNotificationLink />
       <PartnerModuleHeader
         eyebrow="Activity inbox"
         title="Notifications"
