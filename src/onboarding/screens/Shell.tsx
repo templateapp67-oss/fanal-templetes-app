@@ -16,7 +16,7 @@ export const GatewayShell: React.FC<{
   children: React.ReactNode;
   footer?: React.ReactNode;
 }> = ({ title, subtitle, children, footer }) => (
-  <main className="min-h-screen flex items-center justify-center px-4 py-10 bg-slate-50">
+  <main className="min-h-dvh flex items-center justify-center px-4 py-10 bg-slate-50">
     <motion.div
       initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
@@ -40,8 +40,10 @@ export const Field: React.FC<{
   placeholder?: string;
   disabled?: boolean;
   error?: string;
+  inputMode?: React.HTMLAttributes<HTMLInputElement>['inputMode'];
+  maxLength?: number;
   onChange: (value: string) => void;
-}> = ({ id, label, type = 'text', value, autoComplete, placeholder, disabled, error, onChange }) => (
+}> = ({ id, label, type = 'text', value, autoComplete, placeholder, disabled, error, inputMode, maxLength, onChange }) => (
   <div>
     <label htmlFor={id} className="block text-sm font-bold text-slate-800">
       {label}
@@ -54,6 +56,8 @@ export const Field: React.FC<{
       autoComplete={autoComplete}
       placeholder={placeholder}
       disabled={disabled}
+      inputMode={inputMode}
+      maxLength={maxLength}
       onChange={(event) => onChange(event.target.value)}
       aria-invalid={error ? true : undefined}
       aria-describedby={error ? `${id}-error` : undefined}

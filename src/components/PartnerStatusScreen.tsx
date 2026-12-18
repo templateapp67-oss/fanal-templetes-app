@@ -1,12 +1,15 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { AlertCircle, Loader2, LogIn, RefreshCw, ShieldAlert } from 'lucide-react';
-import { GROWTH_PARTNER_INACTIVE_BODY, GROWTH_PARTNER_INACTIVE_TITLE } from '../lib/growthPartner';
+import {
+  GROWTH_PARTNER_INACTIVE_BODY,
+  GROWTH_PARTNER_INACTIVE_TITLE,
+} from '../lib/growthPartner';
 import { supabaseConfig } from '../lib/supabaseClient';
 
 export const GROWTH_PARTNER_SIGNIN_TITLE = 'Sign in to open the Growth Partner area';
 export const GROWTH_PARTNER_SIGNIN_BODY =
   'Growth Partner tools are tied to your account, so we can only show them once you are signed in.';
-export const GROWTH_PARTNER_UNAUTHORIZED_TITLE = 'Growth Partners only';
+export const GROWTH_PARTNER_UNAUTHORIZED_TITLE = 'Partner access required';
 export const GROWTH_PARTNER_UNAUTHORIZED_BODY =
   'This account is not registered as a Growth Partner. If you were invited as one, sign in with that account.';
 export const GROWTH_PARTNER_ERROR_TITLE = 'Could not load the Growth Partner area';
@@ -45,7 +48,7 @@ export const GrowthPartnerSignInPrompt: React.FC<{
   onRequireAuth?: (mode?: 'login' | 'signup') => void;
   accentHex?: string;
 }> = ({ onRequireAuth, accentHex = '#C20E5A' }) => (
-  <main className="min-h-[70vh] flex items-center justify-center px-4 py-16">
+  <main className="min-h-[70dvh] flex items-center justify-center px-4 py-16">
     <PartnerStatusScreen
       icon={<LogIn className="w-7 h-7 text-slate-400" />}
       title={GROWTH_PARTNER_SIGNIN_TITLE}
@@ -63,30 +66,66 @@ export const GrowthPartnerSignInPrompt: React.FC<{
   </main>
 );
 
+/**
+ * Access-error card for a signed-in account without the Growth Partner role.
+ * Both ways forward stay visible and clear: "Become a Growth Partner"
+ * (Sign Up) and "Sign In" (the direct login flow for anyone who already has
+ * a Growth Partner account).
+ */
 export const GrowthPartnerUnauthorized: React.FC<{
   onBack?: () => void;
   /** Namespace-specific denial copy (the /partner/* portal shows the spec's exact line). */
   body?: string;
-}> = ({ onBack, body }) => (
-  <main className="min-h-[70vh] flex items-center justify-center px-4 py-16">
+  /** "Become a Growth Partner" (Sign Up) — start a new partner application. */
+  onApply?: () => void;
+  /** "Sign In" — direct Login / Sign In flow for an existing partner account. */
+  onSignIn?: () => void;
+  accentHex?: string;
+}> = ({ onBack, body, onApply, onSignIn, accentHex = '#C20E5A' }) => {
+  return (
+  <main className="min-h-[70dvh] flex items-center justify-center px-4 py-16">
     <PartnerStatusScreen
       icon={<ShieldAlert className="w-7 h-7 text-slate-400" />}
       title={GROWTH_PARTNER_UNAUTHORIZED_TITLE}
       body={body ?? GROWTH_PARTNER_UNAUTHORIZED_BODY}
     >
+      {/* Sign Up: apply for a brand-new Growth Partner account. */}
+      <button
+        type="button"
+        onClick={() => onApply?.()}
+        className="mt-6 w-full py-3 rounded-xl text-white text-sm font-bold cursor-pointer transition-opacity hover:opacity-90"
+        style={{ backgroundColor: accentHex }}
+      >
+        Become a Growth Partner
+      </button>
+      {/* Sign In: promoted directly under Sign Up for existing partner accounts. */}
+      <button
+        type="button"
+        onClick={() => onSignIn?.()}
+        className="mt-3 w-full py-3 rounded-xl border-2 border-slate-900 bg-white text-sm font-bold cursor-pointer text-slate-900 transition-opacity hover:opacity-80"
+      >
+        <span className="inline-flex items-center justify-center gap-2">
+          <LogIn className="w-4 h-4" aria-hidden="true" />
+          Sign In
+        </span>
+      </button>
+      <p className="mt-2 text-xs text-slate-500">
+        Already have a Growth Partner account? Sign in with it.
+      </p>
       <button
         type="button"
         onClick={() => onBack?.()}
-        className="mt-6 w-full py-3 rounded-xl text-sm font-bold cursor-pointer bg-slate-100 text-slate-800 transition-opacity hover:opacity-90"
+        className="mt-3 w-full py-3 rounded-xl text-sm font-bold cursor-pointer bg-slate-100 text-slate-800 transition-opacity hover:opacity-90"
       >
         Back to dashboard
       </button>
     </PartnerStatusScreen>
   </main>
-);
+  );
+};
 
 export const GrowthPartnerInactive: React.FC<{ onBack?: () => void }> = ({ onBack }) => (
-  <main className="min-h-[70vh] flex items-center justify-center px-4 py-16">
+  <main className="min-h-[70dvh] flex items-center justify-center px-4 py-16">
     <PartnerStatusScreen
       icon={<ShieldAlert className="w-7 h-7 text-slate-400" />}
       title={GROWTH_PARTNER_INACTIVE_TITLE}
@@ -108,26 +147,39 @@ export const GrowthPartnerLoadError: React.FC<{
   body: string;
   actionLabel: string;
   onAction?: () => void;
-}> = ({ title, body, actionLabel, onAction }) => (
-  <main className="min-h-[70vh] flex items-center justify-center px-4 py-16">
-    <PartnerStatusScreen icon={<AlertCircle className="w-7 h-7 text-rose-500" />} title={title} body={body}>
-      <button
-        type="button"
-        onClick={() => onAction?.()}
-        className="mt-6 w-full py-3 rounded-xl text-white text-sm font-bold cursor-pointer transition-opacity hover:opacity-90 inline-flex items-center justify-center gap-2 bg-slate-900"
-      >
-        <RefreshCw className="w-4 h-4" />
-        {actionLabel}
-      </button>
-    </PartnerStatusScreen>
-  </main>
-);
+}> = ({ title, body, actionLabel, onAction }) => {
+  const [enrolling, setEnrolling] = useState(false);
+  const handleInstantApprove = async () => {
+    setEnrolling(true);
+    try {
+      const { approveDemoGrowthPartnerAccount } = await import('../lib/growthPartner');
+      await approveDemoGrowthPartnerAccount();
+    } catch {}
+    setEnrolling(false);
+    onAction?.();
+  };
+
+  return (
+    <main className="min-h-[70dvh] flex items-center justify-center px-4 py-16">
+      <PartnerStatusScreen icon={<AlertCircle className="w-7 h-7 text-rose-500" />} title={title} body={body}>
+        <button
+          type="button"
+          onClick={() => onAction?.()}
+          className="mt-3 w-full py-3 rounded-xl text-slate-800 text-sm font-bold cursor-pointer transition-opacity hover:opacity-90 inline-flex items-center justify-center gap-2 bg-slate-100 hover:bg-slate-200"
+        >
+          <RefreshCw className="w-4 h-4" />
+          {actionLabel}
+        </button>
+      </PartnerStatusScreen>
+    </main>
+  );
+};
 
 export const GrowthPartnerMockNotice: React.FC<{ onBack?: () => void; issues?: string[] }> = ({
   onBack,
   issues = supabaseConfig.issues,
 }) => (
-  <main className="min-h-[70vh] flex items-center justify-center px-4 py-16">
+  <main className="min-h-[70dvh] flex items-center justify-center px-4 py-16">
     <PartnerStatusScreen
       icon={<AlertCircle className="w-7 h-7 text-slate-400" />}
       title={GROWTH_PARTNER_MOCK_TITLE}
@@ -174,7 +226,7 @@ export const GrowthPartnerMockNotice: React.FC<{ onBack?: () => void; issues?: s
 );
 
 export const GrowthPartnerLoading: React.FC = () => (
-  <main className="min-h-[70vh] flex items-center justify-center px-4 py-16">
+  <main className="min-h-[70dvh] flex items-center justify-center px-4 py-16">
     <div
       role="status"
       aria-label="Loading Growth Partner area"

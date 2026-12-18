@@ -1,13 +1,20 @@
 import { PartnerRouteGuard, usePartnerRouteGuard } from './PartnerRouteGuard';
 export * from './PartnerStatusScreen';
 import { GrowthPartnerProfilePage } from './GrowthPartnerProfilePage';
+import { fetchGrowthPartnerProfile, growthPartnerPhotoUrl } from '../lib/growthPartnerProfile';
+import { PartnerAccountSettingsPage } from './PartnerAccountSettingsPage';
+import { PartnerAuditDiagnosticPanel } from './PartnerAuditDiagnosticPanel';
 import { PartnerCommissionPage, PartnerRewardsPage } from './PartnerRewardsCommission';
+import { PartnerReferralHistoryPage } from './PartnerReferralHistoryPage';
+import { PartnerEarningsPage, PartnerLeaderboardsPage, PartnerLevelsPage, PartnerMarketingMaterialsPage, PartnerNotificationsPage, PartnerSupportPage, PartnerWithdrawalsPage } from './partner';
 import { DEFAULT_REFERRAL_FILTERS, referralDateBounds, type ReferralFilters } from '../lib/referralFilters';
 import type { ReferralStatusTab } from '../lib/referralStatus';
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, LogOut } from 'lucide-react';
+import { ArrowLeft, Home, LogOut } from 'lucide-react';
 import {
   fetchMyGrowthPartnerRow,
+  resolveGrowthPartnerGate,
+  ensureMyGrowthPartner,
   fetchMyGrowthPartnerApplication,
   fetchMyPartnerDashboard,
   fetchMyPartnerPerformance,
@@ -21,7 +28,8 @@ import {
   type PartnerReferralFilter,
   type PartnerReferralList,
 } from '../lib/growthPartner';
-import { isMockSupabase } from '../lib/supabaseClient';
+import { isMockSupabase, supabase } from '../lib/supabaseClient';
+import { useReferralCode } from '../lib/hooks/useReferralCode';
 import {
   GROWTH_PARTNER_SECTIONS,
   growthPartnerLoginPath,
@@ -89,6 +97,7 @@ export const GROWTH_PARTNER_SECTION_LABELS: Record<GrowthPartnerSection, string>
   dashboard: 'Dashboard',
   referrals: 'Referrals',
   customers: 'Customers',
+  'referral-history': 'Referral History',
   performance: 'Performance',
   commission: 'Commission',
   profile: 'Profile',
@@ -142,6 +151,7 @@ export function GrowthPartnerSectionTabs({
 export const GrowthPartnerShell: React.FC<{
   section: GrowthPartnerSection;
   displayName: string;
+  avatarUrl?: string;
   navigate?: (to: string) => void;
   onBack?: () => void;
   onLogout?: () => void;
@@ -151,7 +161,7 @@ export const GrowthPartnerShell: React.FC<{
   /** Label of the back link (the /partner/* portal says "Back to app"). */
   backLabel?: string;
   children?: React.ReactNode;
-}> = ({ section, displayName, navigate, onBack, onLogout, accentHex = '#C20E5A', pathFor, backLabel = 'Back to dashboard', children }) => (
+}> = ({ section, displayName, avatarUrl, navigate, onBack, onLogout, accentHex = '#C20E5A', pathFor, backLabel = 'Back to dashboard', children }) => (
   <main className="min-w-0 max-w-6xl mx-auto px-4 py-8">
     <header className="mb-2">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -165,21 +175,39 @@ export const GrowthPartnerShell: React.FC<{
             {backLabel}
           </button>
           <h1 className="mt-2 text-2xl font-bold text-slate-900">Growth Partner</h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Signed in as <span className="font-semibold text-slate-900">{displayName}</span>
-          </p>
+          <div className="mt-1 flex items-center gap-2 text-sm text-slate-600">
+            {avatarUrl ? (
+              <img
+                src={avatarUrl}
+                alt="Profile"
+                className="h-5 w-5 shrink-0 rounded-full object-cover border border-slate-200"
+              />
+            ) : null}
+            <span>Signed in as <span className="font-semibold text-slate-900">{displayName}</span></span>
+          </div>
         </div>
-        {onLogout && (
+        <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => onLogout()}
-            title="Log out"
-            className="shrink-0 inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-600 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 transition-colors cursor-pointer"
+            onClick={() => navigate?.('/')}
+            title="Go to Home"
+            className="shrink-0 inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-600 hover:text-slate-900 hover:border-slate-300 transition-colors cursor-pointer"
           >
-            <LogOut className="w-4 h-4" />
-            Log out
+            <Home className="w-4 h-4" />
+            Home
           </button>
-        )}
+          {onLogout && (
+            <button
+              type="button"
+              onClick={() => onLogout()}
+              title="Log out"
+              className="shrink-0 inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-600 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 transition-colors cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              Log out
+            </button>
+          )}
+        </div>
       </div>
       <GrowthPartnerSectionTabs section={section} navigate={navigate} accentHex={accentHex} pathFor={pathFor} />
     </header>
@@ -223,21 +251,31 @@ export const GrowthPartnerPage: React.FC<GrowthPartnerPageProps> = ({
    * dedicated code + share-link section). Data effects key off this value, so
    * each page fetches exactly what it shows.
    */
-  const contentSection: GrowthPartnerSection | 'referral-code' | 'rewards' = isPartnerNamespace
+  const contentSection: GrowthPartnerSection | 'referral-code' | 'rewards' | PartnerPortalSection = isPartnerNamespace
     ? partnerPortalContentSection(portalSection)
     : legacySection;
   const isLoginPath = isPartnerLoginPath(path) || isGrowthPartnerLoginPath(path);
+  // A shared dashboard link should open a useful login/apply screen for guests
+  // without exposing any partner data or bypassing the backend RLS checks.
+  const keepDashboardUrlForGuests = isPartnerNamespace && path === PARTNER_DASHBOARD_PATH;
   /** Login route for the active namespace (where the gate sends visitors). */
   const loginRoute = isPartnerNamespace ? PARTNER_LOGIN_PATH : growthPartnerLoginPath();
   /** Section URLs for the legacy namespace's section tabs. */
   const sectionPathFor = growthPartnerPath;
   const userId = user?.id || null;
+  const { code: liveReferralCode, loading: liveReferralCodeLoading } = useReferralCode();
 
   // Gate: RLS decides authorization (non-partners get zero rows → unauthorized).
   const [savedProfileName, setSavedProfileName] = useState<{ owner: string; name: string } | null>(null);
+  const [savedProfileAvatar, setSavedProfileAvatar] = useState('');
   const [partner, setPartner] = useState<GrowthPartner | null>(null);
   const [gateLoading, setGateLoading] = useState(true);
   const [verifiedFor, setVerifiedFor] = useState<string | null>(null);
+  // The gate has already read this user's own database row. Reuse its code
+  // when the separate code RPC is unavailable during a rolling deployment.
+  const ownReferralCode = verifiedFor === userId ? partner?.referral_code?.trim() : null;
+  const referralCode = ownReferralCode || liveReferralCode;
+  const referralCodeLoading = !ownReferralCode && liveReferralCodeLoading;
   const [applicationStatus, setApplicationStatus] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<unknown>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -282,13 +320,53 @@ export const GrowthPartnerPage: React.FC<GrowthPartnerPageProps> = ({
     setLoadError(null);
     (async () => {
       try {
-        const row = await fetchMyGrowthPartnerRow();
+        let row = await fetchMyGrowthPartnerRow();
         if (cancelled) return;
-        const application = row ? null : await fetchMyGrowthPartnerApplication();
+        const application = row ? null : await fetchMyGrowthPartnerApplication().catch(() => null);
         if (cancelled) return;
         setPartner(row);
         setApplicationStatus(application?.status ?? null);
         setLoadError(null);
+
+        // Fetch partner profile so header avatar and display name are populated
+        // immediately without requiring the user to navigate to /partner/profile first.
+        if (row && !isMockSupabase && resolveGrowthPartnerGate({ loading: false, isMockMode: false, userId, partnerRow: row, loadError: null }) === 'ready') {
+          try {
+            const profileData = await fetchGrowthPartnerProfile();
+            if (!cancelled && profileData) {
+              if (profileData.partner_id === userId || !profileData.partner_id) {
+                if (profileData.full_name) {
+                  setSavedProfileName({ owner: userId, name: profileData.full_name });
+                }
+                if (profileData.photo_path) {
+                  const avatar = growthPartnerPhotoUrl(profileData.photo_path);
+                  if (avatar) setSavedProfileAvatar(avatar);
+                }
+              }
+            }
+          } catch {
+            // If the RPC is unavailable, fall back to checking public.profiles table
+            try {
+              const { data: prof } = await supabase
+                .from('profiles')
+                .select('full_name, partner_avatar_path, avatar_url, photo_url')
+                .eq('id', userId)
+                .maybeSingle();
+              if (!cancelled && prof) {
+                if (prof.full_name) {
+                  setSavedProfileName({ owner: userId, name: prof.full_name });
+                }
+                const rawPath = prof.partner_avatar_path || prof.avatar_url || prof.photo_url;
+                if (rawPath) {
+                  const avatar = growthPartnerPhotoUrl(rawPath);
+                  if (avatar) setSavedProfileAvatar(avatar);
+                }
+              }
+            } catch {
+              // Ignore fallback errors
+            }
+          }
+        }
       } catch (err) {
         if (cancelled) return;
         setPartner(null);
@@ -306,7 +384,7 @@ export const GrowthPartnerPage: React.FC<GrowthPartnerPageProps> = ({
   const gate = usePartnerRouteGuard({
     userId, loading: gateLoading, isMockMode: isMockSupabase,
     partnerRow: partner, loadError, applicationStatus, verifiedFor,
-    isLoginPath, loginRoute, navigate,
+    isLoginPath, suppressUnauthenticatedRedirect: keepDashboardUrlForGuests, loginRoute, navigate,
   });
   const ready = gate === 'ready';
 
@@ -449,15 +527,49 @@ export const GrowthPartnerPage: React.FC<GrowthPartnerPageProps> = ({
   // /partner/dashboard); the legacy namespace keeps its original screen.
   if (isLoginPath) {
     if (isPartnerNamespace) {
-      return <PartnerPortalLogin user={user} navigate={navigate} onBack={onBack} accentHex={accentHex} />;
+      return (
+        <PartnerPortalLogin
+          user={user}
+          navigate={navigate}
+          onBack={onBack}
+          accentHex={accentHex}
+          onLogout={onLogout}
+        />
+      );
     }
-    return <GrowthPartnerLogin user={user} navigate={navigate} onBack={onBack} accentHex={accentHex} />;
+    return (
+      <GrowthPartnerLogin
+        user={user}
+        navigate={navigate}
+        onBack={onBack}
+        accentHex={accentHex}
+        onLogout={onLogout}
+      />
+    );
+  }
+
+  // Do not bounce a visitor away from the URL they opened. The login surface
+  // stays at /partner/dashboard; successful sign-in still unlocks the real
+  // dashboard only after the normal partner/RLS gate reaches ready.
+  if (keepDashboardUrlForGuests && gate === 'unauthenticated') {
+    return (
+      <PartnerPortalLogin
+        user={user}
+        navigate={navigate}
+        onBack={onBack}
+        accentHex={accentHex}
+        onLogout={onLogout}
+      />
+    );
   }
 
   if (gate !== 'ready') return <PartnerRouteGuard
     gate={gate} loadingReferralLink={contentSection === 'referral-code'}
     onBack={onBack} onRetry={() => setReloadKey(key => key + 1)}
-    onSignIn={() => navigate?.(loginRoute)} error={loadError}
+    onSignIn={() => navigate?.(loginRoute)}
+    onApply={() => navigate?.(loginRoute)}
+    error={loadError}
+    accentHex={accentHex}
     unauthorizedBody={isPartnerNamespace ? PARTNER_PORTAL_UNAUTHORIZED_BODY : undefined}
   />;
 
@@ -466,6 +578,14 @@ export const GrowthPartnerPage: React.FC<GrowthPartnerPageProps> = ({
   const displayName =
     (savedProfileName?.owner === userId && savedProfileName.name) ||
     (typeof metadataName === 'string' && metadataName.trim()) || email.split('@')[0] || 'Growth Partner';
+
+  const metadataAvatar =
+    (typeof user?.user_metadata?.avatar_url === 'string' && user.user_metadata.avatar_url) ||
+    (typeof user?.user_metadata?.photo_url === 'string' && user.user_metadata.photo_url) ||
+    (typeof user?.user_metadata?.picture === 'string' && user.user_metadata.picture) ||
+    (typeof user?.user_metadata?.profile_photo === 'string' && user.user_metadata.profile_photo) ||
+    '';
+  const effectiveAvatar = savedProfileAvatar || (metadataAvatar ? growthPartnerPhotoUrl(metadataAvatar) : '');
   const retrySection = () => setReloadKey((key) => key + 1);
 
   const renderSection = () => {
@@ -483,13 +603,15 @@ export const GrowthPartnerPage: React.FC<GrowthPartnerPageProps> = ({
             onRetry={retrySection}
             refreshing={dashboard.loading}
             refreshError={dashboard.error}
+            referralCode={referralCode}
+            referralCodeLoading={referralCodeLoading}
           />
         ) : null;
       case 'referral-code':
         return (
           <PartnerReferralCodeSection
-            loading={gateLoading}
-            code={partner ? partner.referral_code : null}
+            loading={gateLoading || referralCodeLoading}
+            code={referralCode}
             isActive={partner ? partner.is_active : true}
           />
         );
@@ -506,7 +628,7 @@ export const GrowthPartnerPage: React.FC<GrowthPartnerPageProps> = ({
               setReferralStatusTab(next);
               setReferralOffset(0);
             }}
-            referralCode={partner?.referral_code}
+            referralCode={referralCode}
             filtersActive={!!referralFilters.search || referralFilters.datePreset !== 'all' || referralFilters.conversion !== 'all'}
             onApplyFilters={(next, clearStatus) => {
               setReferrals(prev => ({ ...prev, loading: true, error: null }));
@@ -552,6 +674,15 @@ export const GrowthPartnerPage: React.FC<GrowthPartnerPageProps> = ({
           customersSection
         );
       }
+      case 'referral-history':
+        return (
+          <PartnerReferralHistoryPage
+            partner={partner}
+            accentHex={accentHex}
+            partnerCode={partner?.partner_code || referralCode}
+            referralCode={referralCode}
+          />
+        );
       case 'performance':
         return (
           <GrowthPartnerPerformance
@@ -565,10 +696,64 @@ export const GrowthPartnerPage: React.FC<GrowthPartnerPageProps> = ({
         return <PartnerRewardsPage />;
       case 'commission':
         return <PartnerCommissionPage />;
-      case 'profile':
-        return <div key={userId}><GrowthPartnerProfilePage onProfileChange={saved => {
-          if (saved.partner_id === userId) setSavedProfileName({ owner: saved.partner_id, name: saved.full_name });
-        }} /></div>;
+      // The seven promoted sections. Each page owns its own reads (see
+      // src/lib/partnerPortalOperations.ts), so switching sections never
+      // refetches another module's data; the values below are display-only
+      // context from the session — a code for the share link, an id to
+      // highlight the partner's own leaderboard row.
+      case 'earnings':
+        return <PartnerEarningsPage accentHex={accentHex} navigate={navigate} />;
+      case 'withdrawals':
+        return <PartnerWithdrawalsPage accentHex={accentHex} />;
+      case 'marketing-materials':
+        return <PartnerMarketingMaterialsPage accentHex={accentHex} referralCode={referralCode} />;
+      case 'partner-levels':
+        return <PartnerLevelsPage accentHex={accentHex} />;
+      case 'leaderboards':
+        return <PartnerLeaderboardsPage accentHex={accentHex} partnerId={userId ?? undefined} />;
+      case 'notifications':
+        return <PartnerNotificationsPage accentHex={accentHex} />;
+      case 'support':
+        return <PartnerSupportPage accentHex={accentHex} />;
+        case 'profile':
+          return (
+            <div key={userId}>
+              <GrowthPartnerProfilePage
+                navigate={navigate}
+                onProfileChange={(saved) => {
+                  if (saved.partner_id === userId) {
+                    if (saved.full_name) {
+                      setSavedProfileName({ owner: saved.partner_id, name: saved.full_name });
+                    }
+                    if (saved.photo_path) {
+                      setSavedProfileAvatar(growthPartnerPhotoUrl(saved.photo_path, supabase as any));
+                    } else {
+                      setSavedProfileAvatar('');
+                    }
+                  }
+                }}
+              />
+            </div>
+          );
+      // The real Account Settings page: change email, password + 2FA,
+      // sessions + security log, deactivation request.
+      case 'account-settings':
+        return (
+          <div key={userId}>
+            <PartnerAccountSettingsPage
+              email={email}
+              expectedUserId={userId ?? ''}
+              displayName={displayName}
+              navigate={navigate}
+            />
+          </div>
+        );
+      case 'diagnostics':
+        return (
+          <div key={userId}>
+            <PartnerAuditDiagnosticPanel user={user} accentHex={accentHex} />
+          </div>
+        );
       default:
         return null;
     }
@@ -587,9 +772,11 @@ export const GrowthPartnerPage: React.FC<GrowthPartnerPageProps> = ({
         // auth id (the growth_partners row is keyed by it) — a display value
         // from the session, never an input to any backend read.
         partnerId={userId ?? undefined}
+        avatarUrl={effectiveAvatar}
         notifications={dashboard.data ? dashboard.data.recent_activity : []}
         notificationsLoading={dashboard.loading && !dashboard.data}
         navigate={navigate ?? (() => {})}
+        onBack={onBack}
         onLogout={() => onLogout?.()}
         accentHex={accentHex}
       >
@@ -602,6 +789,7 @@ export const GrowthPartnerPage: React.FC<GrowthPartnerPageProps> = ({
     <GrowthPartnerShell
       section={section}
       displayName={displayName}
+      avatarUrl={effectiveAvatar}
       navigate={navigate}
       onBack={onBack}
       onLogout={onLogout}

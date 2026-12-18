@@ -19,12 +19,16 @@ interface AttributionAnswer {
  * configuration, admin metadata or private contact details into signup state.
  */
 async function requestAttribution(code?: string): Promise<AttributionAnswer> {
+  // Match the database normalizer before crossing the HTTP boundary. The
+  // backend repeats this normalization; this is for consistent URL-prefill and
+  // manual-input behaviour, never an authorization decision.
+  const cleanedCode = code === undefined ? undefined : String(code).trim().toUpperCase();
   let response: Response;
   try { response = await fetch('/api/referral-attribution', {
-    method: code === undefined ? 'GET' : 'POST',
+    method: cleanedCode === undefined ? 'GET' : 'POST',
     credentials: 'same-origin',
     cache: 'no-store',
-    ...(code === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) }),
+    ...(cleanedCode === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: cleanedCode }) }),
   });
   } catch { throw new OnboardingError('network', 'Network error. Check your connection and try again.'); }
   if (!response.ok) throw new OnboardingError('unknown', 'Referral attribution could not be checked. Please retry.');
@@ -46,8 +50,24 @@ export async function captureSignupReferral(code: string): Promise<string> {
   return result.valid ? result.referralCode || '' : '';
 }
 
-/** The DB trigger accepts only a live one-use capability, not an arbitrary code. */
-export async function prepareSignupAttribution(): Promise<string | undefined> {
-  const result = await requestAttribution();
-  return result.valid ? result.token : undefined;
+/**
+ * The DB trigger accepts only a live one-use capability, not an arbitrary code.
+ * Passing the persisted referral intent refreshes the cookie/capability after an
+ * account switch or OAuth-style full-page redirect; the backend still decides
+ * whether that code is valid and linkable.
+ */
+export async function prepareSignupAttribution(referralCode?: string): Promise<string | undefined> {
+  const code = String(referralCode || '').trim();
+  if (!code) return undefined; // An old cookie must not attribute an organic signup.
+  if (code) {
+    // POST deliberately does not return the capability token: it is stored in
+    // the HttpOnly cookie so referral attribution cannot be copied from page
+    // state. Refresh the code first, then make the cookie-backed GET that is
+    // explicitly allowed to return the short-lived token for Auth metadata.
+    const captured = await requestAttribution(code);
+    if (!captured.valid) throw new OnboardingError('invalid-code', 'This referral code is unavailable. Update or remove it to continue.');
+  }
+  const prepared = await requestAttribution();
+  if (!prepared.valid || !prepared.token) throw new OnboardingError('invalid-code', 'This referral code is unavailable. Update or remove it to continue.');
+  return prepared.token;
 }

@@ -46,7 +46,8 @@ export const Chip: React.FC<{
   tone?: 'neutral' | 'accent' | 'success' | 'warn' | 'danger';
   title?: string;
   onClick?: () => void;
-}> = ({ children, tone = 'neutral', title, onClick }) => {
+  id?: string;
+}> = ({ children, tone = 'neutral', title, onClick, id }) => {
   const tones: Record<string, string> = {
     neutral: 'bg-slate-100 text-slate-700 border-slate-200',
     accent: 'bg-[#fff1f5] text-[#90003b] border-[#ffd9de]',
@@ -57,10 +58,10 @@ export const Chip: React.FC<{
   const Tag = onClick ? 'button' : 'span';
   return (
     <Tag
-      {...(onClick ? { type: 'button' as const, onClick } : {})}
+      {...(onClick ? { type: 'button' as const, onClick, id } : {})}
       title={title}
-      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-bold tracking-wide ${tones[tone]} ${
-        onClick ? 'cursor-pointer hover:opacity-90' : ''
+      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-[11px] font-bold tracking-wide ${tones[tone]} ${
+        onClick ? 'cursor-pointer hover:opacity-90 min-h-[44px]' : ''
       }`}
     >
       {children}
@@ -78,8 +79,10 @@ export const Button: React.FC<{
   type?: 'button' | 'submit';
   className?: string;
   title?: string;
-}> = ({ children, onClick, variant = 'primary', accentHex = '#C20E5A', disabled, busy, type = 'button', className = '', title }) => {
-  const base = 'inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-50';
+  id?: string;
+  'aria-label'?: string;
+}> = ({ children, onClick, variant = 'primary', accentHex = '#C20E5A', disabled, busy, type = 'button', className = '', title, id, 'aria-label': ariaLabel }) => {
+  const base = 'inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] min-w-[44px] rounded-xl text-sm font-bold transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-50';
   const variants: Record<string, string> = {
     primary: 'text-white shadow-sm hover:opacity-90',
     secondary: 'bg-white text-slate-800 border border-slate-200 hover:border-slate-300',
@@ -88,7 +91,7 @@ export const Button: React.FC<{
   };
   const style = variant === 'primary' ? { backgroundColor: accentHex } : undefined;
   return (
-    <button type={type} title={title} onClick={onClick} disabled={disabled || busy} style={style} className={`${base} ${variants[variant]} ${className}`}>
+    <button id={id} type={type} title={title} aria-label={ariaLabel} onClick={onClick} disabled={disabled || busy} style={style} className={`${base} ${variants[variant]} ${className}`}>
       {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
       {children}
     </button>
@@ -104,23 +107,50 @@ export const Field: React.FC<{
   hint?: string;
   disabled?: boolean;
   required?: boolean;
-}> = ({ label, value, onChange, placeholder, type = 'text', hint, disabled, required }) => (
-  <label className="block">
-    <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
-      {label}
-      {required ? <span className="text-rose-600 ml-0.5">*</span> : null}
-    </span>
-    <input
-      type={type}
-      value={value}
-      disabled={disabled}
-      placeholder={placeholder}
-      onChange={(event) => onChange(event.target.value)}
-      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-300 disabled:bg-slate-50"
-    />
-    {hint ? <span className={`block text-xs mt-1.5 ${MUTED_CLASS}`}>{hint}</span> : null}
-  </label>
-);
+  phonePrefix?: boolean;
+}> = ({ label, value, onChange, placeholder, type = 'text', hint, disabled, required, phonePrefix }) => {
+  const isPhone = phonePrefix || type === 'tel' || /whatsapp|mobile|phone/i.test(label);
+  const displayVal = isPhone ? value.replace(/^\+91\s?|^91\s?/, '').slice(0, 10) : value;
+
+  return (
+    <label className="block">
+      <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+        {label}
+        {required ? <span className="text-rose-600 ml-0.5">*</span> : null}
+      </span>
+      {isPhone ? (
+        <div className="flex w-full rounded-xl border border-slate-200 overflow-hidden bg-white focus-within:ring-2 focus-within:ring-slate-300">
+          <span className="inline-flex items-center gap-1 px-3 bg-slate-100 border-r border-slate-200 text-xs font-bold text-slate-700 select-none">
+            <span className="text-base leading-none">🇮🇳</span> +91
+          </span>
+          <input
+            type="tel"
+            inputMode="numeric"
+            value={displayVal}
+            disabled={disabled}
+            placeholder={placeholder || '98765 43210'}
+            maxLength={10}
+            onChange={(event) => {
+              const clean = event.target.value.replace(/\D/g, '').slice(0, 10);
+              onChange(clean ? `+91 ${clean}` : '');
+            }}
+            className="w-full px-3.5 py-2.5 bg-white text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:bg-slate-50"
+          />
+        </div>
+      ) : (
+        <input
+          type={type}
+          value={value}
+          disabled={disabled}
+          placeholder={placeholder}
+          onChange={(event) => onChange(event.target.value)}
+          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-300 disabled:bg-slate-50"
+        />
+      )}
+      {hint ? <span className={`block text-xs mt-1.5 ${MUTED_CLASS}`}>{hint}</span> : null}
+    </label>
+  );
+};
 
 export const Avatar: React.FC<{ src?: string; name: string; size?: number }> = ({ src, name, size = 40 }) => {
   const initials = String(name || '?')
@@ -180,9 +210,10 @@ export const ErrorState: React.FC<{
         {hint ? <p className="text-xs text-rose-700/70 mt-1.5">{hint}</p> : null}
         {onRetry ? (
           <button
+            id="error-state-retry-btn"
             type="button"
             onClick={onRetry}
-            className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-rose-200 text-rose-700 text-xs font-bold hover:bg-rose-50 cursor-pointer"
+            className="mt-3 inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl bg-white border border-rose-200 text-rose-700 text-xs font-bold hover:bg-rose-50 cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" /> Try again
           </button>

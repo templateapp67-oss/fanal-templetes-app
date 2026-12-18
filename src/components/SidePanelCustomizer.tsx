@@ -1,3 +1,5 @@
+import { TemplatePublishingSettings } from './TemplatePublishingSettings';
+import { WebsiteContentEditor } from './WebsiteContentEditor';
 import React, { useState, useEffect } from 'react';
 import { 
   Palette, 
@@ -7,6 +9,7 @@ import {
   Check, 
   ChevronRight, 
   ChevronLeft, 
+  ChevronDown,
   X, 
   Eye, 
   EyeOff, 
@@ -27,16 +30,19 @@ import {
   Link as LinkIcon,
   AlertCircle,
   Scissors,
+  Crown,
   Facebook,
   Youtube
 } from 'lucide-react';
 import { SalonProfile, BusinessTypeId, SalonService, SocialVideo } from '../types';
 import { InteractiveMapSetup } from './InteractiveMapSetup';
 import { ACCENT_PALETTES, AccentPaletteKey } from '../themeAccents';
-import { CATEGORY_TEMPLATES } from '../categoryTemplates';
+import { TEMPLATE_REGISTRY, getTemplateById } from '../data/templates';
 import { SALON_IMAGES } from '../assets/images';
 import { validateAndReadImageFile, compressAndResizeImage } from '../utils/imageUploadHelper';
 import { AILogoSuiteModal } from './AILogoSuiteModal';
+import { FieldError, useFieldIssueProps } from './WebsiteIssues';
+import { cleanImageUrlInput } from '../lib/websiteValidation';
 import { ImageCompressorWidget } from './ImageCompressorWidget';
 import {
   buildYouTubeShortsUrl,
@@ -152,6 +158,8 @@ export const SidePanelCustomizer: React.FC<SidePanelCustomizerProps> = ({
   const [fileError, setFileError] = useState<string | null>(null);
   const [customLogoUrlInput, setCustomLogoUrlInput] = useState<string>(profile.logoUrl || '');
   const [customHeroUrlInput, setCustomHeroUrlInput] = useState<string>(profile.coverImageUrl || '');
+  // A cover link the save rejected is marked on its input, with the reason.
+  const coverField = useFieldIssueProps('profile.coverImageUrl');
 
   useEffect(() => {
     if (primaryAccentColor) {
@@ -259,12 +267,18 @@ export const SidePanelCustomizer: React.FC<SidePanelCustomizerProps> = ({
 
   return (
     <aside 
-      className="fixed right-0 top-20 bottom-0 z-40 w-80 sm:w-96 bg-white border-l border-slate-200 shadow-2xl flex flex-col transition-all duration-300 animate-in slide-in-from-right font-sans"
+      // Mobile: full-width bottom sheet so the controls are reachable and the
+      // canvas underneath is never pushed sideways. md+: the original right
+      // rail. The panel must win over the canvas' own overflow rules, hence
+      // `max-w-full` is deliberately NOT applied here.
+      className="fixed inset-x-0 bottom-0 top-auto z-40 flex max-h-[85dvh] w-full flex-col rounded-t-2xl border-t border-slate-200 bg-white font-sans shadow-2xl transition-all duration-300 md:inset-x-auto md:right-0 md:top-20 md:bottom-0 md:max-h-none md:w-96 md:rounded-none md:border-l md:border-t-0"
       id="side-panel-customizer"
+      role="complementary"
+      aria-label="Website customizer"
     >
       {/* Toast Notification */}
       {toastNotice && (
-        <div className="absolute top-14 left-4 right-4 z-50 bg-slate-900 text-white text-[11px] font-medium py-2 px-3 rounded-xl shadow-xl flex items-center gap-2 border border-slate-700">
+        <div className="absolute left-3 right-3 top-14 z-50 flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-[11px] font-medium text-white shadow-xl sm:left-4 sm:right-4">
           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           <span className="truncate">{toastNotice}</span>
         </div>
@@ -294,10 +308,14 @@ export const SidePanelCustomizer: React.FC<SidePanelCustomizerProps> = ({
           )}
           <button
             onClick={onToggle}
-            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-200/60 transition-colors cursor-pointer"
+            className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-200/60 hover:text-slate-700 cursor-pointer"
             title="Close Customizer Panel"
+            aria-label="Close the website customizer"
           >
-            <ChevronRight className="w-5 h-5" />
+            {/* Points where the panel will actually go: down (it is a bottom
+                sheet) on phones, right (it is a rail) from md up. */}
+            <ChevronRight className="hidden h-5 w-5 md:block" />
+            <ChevronDown className="h-5 w-5 md:hidden" />
           </button>
         </div>
       </div>
@@ -306,12 +324,12 @@ export const SidePanelCustomizer: React.FC<SidePanelCustomizerProps> = ({
       <div className="grid grid-cols-7 p-1 bg-slate-100 border-b border-slate-200 text-xs font-bold text-slate-600">
         <button
           onClick={() => setActiveTab('theme')}
-          className={`py-2 px-1 rounded-lg flex flex-col items-center gap-1 transition-all cursor-pointer ${
+          className={`flex cursor-pointer flex-col items-center gap-1 rounded-lg px-0.5 py-2 transition-all sm:px-1 ${
             activeTab === 'theme' ? 'bg-white text-slate-900 shadow-xs' : 'hover:text-slate-900'
           }`}
         >
           <Palette className="w-3.5 h-3.5" />
-          <span className="text-[9px]">Theme</span>
+          <span className="hidden text-[9px] min-[380px]:inline">Theme</span>
         </button>
 
         <button
@@ -321,7 +339,7 @@ export const SidePanelCustomizer: React.FC<SidePanelCustomizerProps> = ({
           }`}
         >
           <ImageIcon className="w-3.5 h-3.5 text-purple-600" />
-          <span className="text-[9px]">Branding</span>
+          <span className="hidden text-[9px] min-[380px]:inline">Branding</span>
         </button>
 
         <button
@@ -331,7 +349,7 @@ export const SidePanelCustomizer: React.FC<SidePanelCustomizerProps> = ({
           }`}
         >
           <Scissors className="w-3.5 h-3.5 text-blue-600" />
-          <span className="text-[9px]">Services</span>
+          <span className="hidden text-[9px] min-[380px]:inline">Services</span>
         </button>
 
         <button
@@ -341,7 +359,7 @@ export const SidePanelCustomizer: React.FC<SidePanelCustomizerProps> = ({
           }`}
         >
           <MapPin className="w-3.5 h-3.5" />
-          <span className="text-[9px]">Location</span>
+          <span className="hidden text-[9px] min-[380px]:inline">Location</span>
         </button>
 
         <button
@@ -351,7 +369,7 @@ export const SidePanelCustomizer: React.FC<SidePanelCustomizerProps> = ({
           }`}
         >
           <Share2 className="w-3.5 h-3.5 text-teal-600" />
-          <span className="text-[9px]">Sync</span>
+          <span className="hidden text-[9px] min-[380px]:inline">Sync</span>
         </button>
 
         <button
@@ -361,7 +379,7 @@ export const SidePanelCustomizer: React.FC<SidePanelCustomizerProps> = ({
           }`}
         >
           <Sliders className="w-3.5 h-3.5" />
-          <span className="text-[9px]">Sections</span>
+          <span className="hidden text-[9px] min-[380px]:inline">Sections</span>
         </button>
 
         <button
@@ -371,7 +389,7 @@ export const SidePanelCustomizer: React.FC<SidePanelCustomizerProps> = ({
           }`}
         >
           <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-          <span className="text-[9px]">AI Studio</span>
+          <span className="hidden text-[9px] min-[380px]:inline">AI Studio</span>
         </button>
       </div>
 
@@ -397,6 +415,7 @@ export const SidePanelCustomizer: React.FC<SidePanelCustomizerProps> = ({
         {/* ============================================================ */}
         {activeTab === 'branding' && (
           <div className="flex flex-col gap-5">
+            <TemplatePublishingSettings profile={profile} onChange={patch => setProfile(previous => ({ ...previous, ...patch }))} />
             {/* 1. Salon Header Logo Section */}
             <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-3">
               <div className="flex items-center justify-between">
@@ -627,18 +646,18 @@ export const SidePanelCustomizer: React.FC<SidePanelCustomizerProps> = ({
                 onChange={(e) => {
                   const catId = e.target.value as BusinessTypeId;
                   onSelectCategory?.(catId);
-                  showToast(`Switched Category Template to ${CATEGORY_TEMPLATES[catId]?.title || catId}`);
+                  showToast(`Switched Category Template to ${getTemplateById(catId)?.name || catId}`);
                 }}
                 className="w-full p-2 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-800 focus:border-slate-900 focus:outline-none"
               >
-                {Object.values(CATEGORY_TEMPLATES).map((tmpl) => (
-                  <option key={tmpl.id} value={tmpl.id}>
-                    {tmpl.title} ({tmpl.paletteLabel.split('(')[0]})
+                {TEMPLATE_REGISTRY.map((template) => (
+                  <option key={template.id} value={template.id}>
+                    {template.name} ({template.config.paletteLabel.split('(')[0]})
                   </option>
                 ))}
               </select>
               <p className="text-[10px] text-slate-500 leading-normal">
-                Selecting a new category will auto-populate professional preset services, stylists, and banner photos for that category.
+                Template selection is managed in the Template Explorer so previewing never changes your saved website.
               </p>
             </div>
 
@@ -742,9 +761,16 @@ export const SidePanelCustomizer: React.FC<SidePanelCustomizerProps> = ({
                 type="url"
                 value={profile.coverImageUrl}
                 onChange={(e) => setProfile((prev) => ({ ...prev, coverImageUrl: e.target.value }))}
+                onBlur={() => setProfile((prev) => {
+                  // Trim, and complete `cdn.example.com/photo.jpg` with https://.
+                  const cleaned = cleanImageUrlInput(prev.coverImageUrl ?? '');
+                  return cleaned === (prev.coverImageUrl ?? '') ? prev : { ...prev, coverImageUrl: cleaned };
+                })}
                 placeholder="Paste custom cover photo URL..."
-                className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 font-mono text-slate-700 focus:border-slate-900 focus:outline-none"
+                {...coverField.attrs}
+                className={coverField.className('w-full px-3 py-2 text-xs rounded-xl border border-slate-300 font-mono text-slate-700 focus:border-slate-900 focus:outline-none')}
               />
+              <FieldError path="profile.coverImageUrl" />
             </div>
 
           </div>
@@ -795,16 +821,65 @@ export const SidePanelCustomizer: React.FC<SidePanelCustomizerProps> = ({
                       }}
                       className="font-bold text-xs text-slate-900 bg-transparent border-b border-dashed border-slate-300 focus:border-slate-900 focus:outline-none w-3/4 py-0.5"
                     />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setServices?.((prev) => prev.filter((s) => s.id !== srv.id));
-                        showToast(`Deleted service "${srv.name}"`);
-                      }}
-                      className="text-slate-400 hover:text-red-500 transition-colors cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <label
+                        onClick={(e) => e.stopPropagation()}
+                        className={`flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium cursor-pointer transition-colors select-none ${
+                          srv.showDuration !== false
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                            : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                        }`}
+                        title={
+                          srv.showDuration !== false
+                            ? 'Duration is shown on public website. Click to hide.'
+                            : 'Duration is hidden on public website. Click to show.'
+                        }
+                      >
+                        <input
+                          type="checkbox"
+                          checked={srv.showDuration !== false}
+                          onChange={() => {
+                            const newShow = srv.showDuration === false ? true : false;
+                            setServices?.((prev) =>
+                              prev.map((s) => (s.id === srv.id ? { ...s, showDuration: newShow } : s))
+                            );
+                            showToast(
+                              newShow
+                                ? `Showing duration for "${srv.name}" on public website`
+                                : `Hiding duration for "${srv.name}" on public website`
+                            );
+                          }}
+                          className="sr-only"
+                          aria-label={`Show duration on website for ${srv.name}`}
+                        />
+                        <div
+                          className={`w-5 h-3 flex items-center rounded-full p-0.5 transition-colors duration-200 ease-in-out ${
+                            srv.showDuration !== false ? 'bg-emerald-600' : 'bg-slate-300'
+                          }`}
+                        >
+                          <div
+                            className={`bg-white w-2 h-2 rounded-full shadow-xs transform transition-transform duration-200 ease-in-out ${
+                              srv.showDuration !== false ? 'translate-x-2' : 'translate-x-0'
+                            }`}
+                          />
+                        </div>
+                        <span className="text-[9px] font-semibold">
+                          {srv.showDuration !== false ? 'Duration' : 'Hidden'}
+                        </span>
+                      </label>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setServices?.((prev) => prev.filter((s) => s.id !== srv.id));
+                          showToast(`Deleted service "${srv.name}"`);
+                        }}
+                        className="p-1 rounded text-slate-400 hover:text-red-500 hover:bg-red-50 transition-colors cursor-pointer"
+                        title="Delete service"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2 text-[11px]">
@@ -910,6 +985,56 @@ export const SidePanelCustomizer: React.FC<SidePanelCustomizerProps> = ({
                 </div>
               )}
             </div>
+
+            {/* VIP Black & Gold is a single special template, never a copied salon. */}
+            {profile.businessType === 'vip_black_gold' && (
+              <div className="bg-gradient-to-br from-[#16120a] to-[#050505] border border-[#d4af37]/45 rounded-2xl p-3.5 space-y-3 text-[#f7edcf]">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Crown className="w-4 h-4 text-[#d4af37]" />
+                    <div>
+                      <p className="text-[11px] font-bold uppercase tracking-wider">VIP Black & Gold</p>
+                      <p className="text-[10px] text-[#d6c58e] mt-0.5">Private-suite and concierge experience</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Toggle VIP experience"
+                    onClick={() => setProfile(prev => ({
+                      ...prev,
+                      vipExperience: {
+                        enabled: !(prev.vipExperience?.enabled ?? true),
+                        inviteOnly: prev.vipExperience?.inviteOnly ?? false,
+                        conciergeLabel: prev.vipExperience?.conciergeLabel || 'VIP Concierge',
+                        privateSuiteEnabled: prev.vipExperience?.privateSuiteEnabled ?? true,
+                      },
+                    }))}
+                    className={`w-10 h-5 rounded-full p-1 transition-colors ${(profile.vipExperience?.enabled ?? true) ? 'bg-[#b9922d]' : 'bg-slate-600'}`}
+                  >
+                    <div className={`w-3 h-3 bg-white rounded-full transition-transform ${(profile.vipExperience?.enabled ?? true) ? 'translate-x-5' : ''}`} />
+                  </button>
+                </div>
+                {(profile.vipExperience?.enabled ?? true) && (
+                  <div className="space-y-2 pt-2 border-t border-[#d4af37]/25">
+                    <label className="flex items-center justify-between gap-3 text-[11px] font-semibold">
+                      Invite-only bookings
+                      <input
+                        type="checkbox"
+                        checked={profile.vipExperience?.inviteOnly ?? false}
+                        onChange={(e) => setProfile(prev => ({ ...prev, vipExperience: { enabled: true, inviteOnly: e.target.checked, conciergeLabel: prev.vipExperience?.conciergeLabel || 'VIP Concierge', privateSuiteEnabled: prev.vipExperience?.privateSuiteEnabled ?? true } }))}
+                      />
+                    </label>
+                    <label className="block text-[10px] text-[#d6c58e]">Concierge label</label>
+                    <input
+                      value={profile.vipExperience?.conciergeLabel || 'VIP Concierge'}
+                      onChange={(e) => setProfile(prev => ({ ...prev, vipExperience: { enabled: true, inviteOnly: prev.vipExperience?.inviteOnly ?? false, conciergeLabel: e.target.value, privateSuiteEnabled: prev.vipExperience?.privateSuiteEnabled ?? true } }))}
+                      maxLength={40}
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-[#d4af37]/35 bg-black/40 text-white"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Phone */}
             <div>
@@ -1046,103 +1171,7 @@ export const SidePanelCustomizer: React.FC<SidePanelCustomizerProps> = ({
               />
             </div>
 
-            {/* Reel Video Showcase */}
-            <div className="pt-4 border-t border-slate-100 space-y-2">
-              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                <Youtube className="w-3.5 h-3.5 text-red-600" />
-                Add YouTube Shorts URL
-              </label>
-              <div className="flex gap-1.5">
-                <input
-                  type="text"
-                  placeholder="Paste YouTube Shorts URL..."
-                  className="flex-1 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-[11px] outline-none focus:border-teal-600 font-mono"
-                  onKeyDown={async (e) => {
-                    if (e.key !== 'Enter') return;
-                    const pastedUrl = e.currentTarget.value.trim();
-                    if (!pastedUrl) return;
-
-                    // Extract the clean 11-char video id from ANY YouTube
-                    // format (watch, youtu.be, shorts, embed …) even when the
-                    // link carries ?si=… / &feature=shared query parameters.
-                    const videoId = extractYouTubeId(pastedUrl);
-                    if (!videoId) {
-                      showToast('Invalid YouTube URL');
-                      return;
-                    }
-
-                    const alreadyExists = (profile.socialVideos || []).some(
-                      (v) =>
-                        v.videoId === videoId ||
-                        extractYouTubeId(v.youtubeUrl) === videoId
-                    );
-                    if (alreadyExists) {
-                      showToast('That video is already in your feed.');
-                      return;
-                    }
-
-                    let title = 'YouTube Shorts';
-                    let thumbnailUrl = buildYouTubeThumbnailUrl(videoId, 'hqdefault');
-
-                    try {
-                      // oEmbed is more reliable against the canonical watch URL
-                      // than a raw short link with tracking parameters.
-                      const response = await fetch(
-                        `https://www.youtube.com/oembed?url=${encodeURIComponent(buildYouTubeWatchUrl(videoId))}&format=json`
-                      );
-                      if (response.ok) {
-                        const data = await response.json();
-                        if (data.title) title = data.title;
-                        if (data.thumbnail_url) thumbnailUrl = data.thumbnail_url;
-                      }
-                    } catch (err) {
-                      console.error('Could not fetch video metadata', err);
-                    }
-
-                    const newVideo: SocialVideo = {
-                      id: `video-${Date.now()}`,
-                      // Store the CLEAN video id and a clean canonical URL so
-                      // the live preview / public site can build embeds from
-                      // the id without raw ?si=… query parameters.
-                      youtubeUrl: buildYouTubeShortsUrl(videoId),
-                      videoId: videoId,
-                      title: title,
-                      thumbnailUrl: thumbnailUrl,
-                      categoryTag: 'SHORT',
-                      isOwnerVideo: true,
-                    };
-                    setProfile((prev) => ({ ...prev, socialVideos: [...(prev.socialVideos || []), newVideo] }));
-                    e.currentTarget.value = '';
-                    showToast('Short added to your website feed!');
-                  }}
-                />
-              </div>
-              {(profile.socialVideos || []).map((video, index) => (
-                <div key={video.id} className="flex gap-1.5 items-center bg-slate-50 p-2 rounded-lg">
-                  <img src={video.thumbnailUrl} alt="thumb" className="w-10 h-10 object-cover rounded" />
-                  <input
-                    type="text"
-                    value={video.title}
-                    onChange={(e) => {
-                      const newVideos = [...(profile.socialVideos || [])];
-                      newVideos[index] = { ...video, title: e.target.value };
-                      setProfile((prev) => ({ ...prev, socialVideos: newVideos }));
-                    }}
-                    className="flex-1 bg-transparent border-none text-[11px] outline-none font-medium"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                        const newVideos = (profile.socialVideos || []).filter((_, i) => i !== index);
-                        setProfile((prev) => ({ ...prev, socialVideos: newVideos }));
-                    }}
-                    className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
+            <WebsiteContentEditor profile={profile} setProfile={setProfile} services={services} setServices={setServices} templateId={selectedCategoryKey} />
           </div>
         )}
 

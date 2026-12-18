@@ -1,5 +1,5 @@
-import { BusinessTypeId } from './types';
-import { SALON_IMAGES } from './assets/images';
+import { BusinessTypeId } from '../types';
+import { SALON_IMAGES } from '../assets/images';
 
 export interface GalleryPhoto {
   id: string;
@@ -526,6 +526,37 @@ export const CATEGORY_STANDARDIZED_DATA: Record<BusinessTypeId, CategoryStandard
       { id: 'lhx-r1', name: 'Rhea Bedi', location: 'New Delhi', rating: 5, serviceName: 'Balayage & French Glossing', comment: 'The hair-mapping consultation felt like a couture fitting. Three months on, my balayage still carries that glassy, liquid gloss.', avatarUrl: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=200&q=80', date: '2 days ago' },
       { id: 'lhx-r2', name: 'Ansh Verma', location: 'Gurugram', rating: 5, serviceName: 'Olaplex Bond Repair Spa', comment: 'My bleached hair was practically thread. After the hair-mapping bond audit and the Olaplex ritual, it feels stronger than it has in years.', avatarUrl: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=200&q=80', date: '5 days ago' },
       { id: 'lhx-r3', name: 'Nidhi Saxena', location: 'Mumbai', rating: 5, serviceName: 'Precision Sculpt & Hair Design', comment: 'The dry cut was surgical — every strand mapped to my face geometry. I have never worn my hair with this much confidence.', avatarUrl: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=200&q=80', date: '1 week ago' }
+    ],
+    totalReviewCount: 980,
+    averageRating: 4.98,
+    landmark: 'Lavelle Road, South Extension II, Near ITC Maurya',
+    parkingInfo: 'Concierge valet parking on Lavelle Road, 2 minutes walk',
+    openHourText: '11:00 AM',
+    closeHourText: '9:00 PM'
+  },
+
+  vip_black_gold: {
+    foundingYear: '2015',
+    foundingNarrative: 'VIP Black & Gold is a premium all-purpose showcase designed for ambitious beauty, grooming, wellness and specialist brands. It is intentionally neutral: your own services, people, gallery and story replace these demo details after selection.',
+    specialties: ['Personalised VIP Consultations', 'Premium Signature Services', 'Private Appointments', 'Membership & Aftercare'],
+    certifications: [
+      { icon: 'workspace_premium', title: 'All-Purpose VIP Layout', description: 'A premium black-and-gold website system for every service business.' },
+      { icon: 'auto_awesome', title: 'Signature Service Ready', description: 'Replace demo services with your own hero offers in the dashboard.' },
+      { icon: 'verified', title: 'Trusted Client Care', description: 'Present your standards, credentials and premium experience with confidence.' },
+      { icon: 'diamond', title: 'Private VIP Appointments', description: 'Highlight concierge booking, memberships and high-touch client care.' }
+    ],
+    gallery: [
+      { id: 'vip-g1', url: 'https://images.unsplash.com/photo-1540555700478-4be289fbecef?auto=format&fit=crop&w=800&q=80', title: 'Private Premium Suite', tag: 'VIP Space' },
+      { id: 'vip-g2', url: 'https://images.unsplash.com/photo-1515377905703-c4788e51af15?auto=format&fit=crop&w=800&q=80', title: 'Signature Client Experience', tag: 'Signature Care' },
+      { id: 'vip-g3', url: 'https://images.unsplash.com/photo-1544161515-4ab6ce6db874?auto=format&fit=crop&w=800&q=80', title: 'Wellness & Relaxation', tag: 'Wellness' },
+      { id: 'vip-g4', url: 'https://images.unsplash.com/photo-1487412720507-e7ab37603c6f?auto=format&fit=crop&w=800&q=80', title: 'Beauty & Personal Care', tag: 'Beauty' },
+      { id: 'vip-g5', url: 'https://images.unsplash.com/photo-1503951914875-452162b0f3f1?auto=format&fit=crop&w=800&q=80', title: 'Premium Grooming', tag: 'Grooming' },
+      { id: 'vip-g6', url: 'https://images.unsplash.com/photo-1516975080664-ed2fc6a32937?auto=format&fit=crop&w=800&q=80', title: 'Signature Detail', tag: 'Custom Service' }
+    ],
+    reviews: [
+      { id: 'vip-r1', name: 'Rhea Bedi', location: 'New Delhi', rating: 5, serviceName: 'VIP Consultation', comment: 'The experience felt personal from the first consultation to the final follow-up. This is exactly the premium standard I expect.', avatarUrl: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=200&q=80', date: '2 days ago' },
+      { id: 'vip-r2', name: 'Ansh Verma', location: 'Gurugram', rating: 5, serviceName: 'Private VIP Appointment', comment: 'Private, calm and thoughtfully managed. Every detail felt tailored to me rather than a generic service.', avatarUrl: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=200&q=80', date: '5 days ago' },
+      { id: 'vip-r3', name: 'Nidhi Saxena', location: 'Mumbai', rating: 5, serviceName: 'Premium Signature Experience', comment: 'A refined luxury experience that can work beautifully for any premium beauty, wellness or grooming brand.', avatarUrl: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=200&q=80', date: '1 week ago' }
     ],
     totalReviewCount: 980,
     averageRating: 4.98,

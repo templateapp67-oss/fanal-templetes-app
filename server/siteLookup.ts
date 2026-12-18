@@ -1,3 +1,6 @@
+import { catalogId } from './normalizedBookingCreate.js';
+import { applyPublicWebsiteContent, mergeServicePresentation, scopedWebsiteSnapshot } from './websiteContent.js';
+import { normalizeServiceGender } from '../src/lib/serviceGender.js';
 // ============================================================================
 // Multi-tenant site resolution and mapping (shared by dev server.ts and
 // Vercel serverless api/index.ts).
@@ -6,11 +9,12 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { SalonProfile, SalonService, Stylist } from '../src/types.js';
 import { runDb, DEFAULT_DB_TIMEOUT_MS } from './dbGuard.js';
+import { REQUIRED_ADVANCE_PERCENT } from '../src/lib/advanceDeposit.js';
 
 
 export const DEMO_SUBDOMAINS = new Set([
-  'arts-by-uma',
-  'artsbyuma',
+  'luxe-hair-studio',
+  'luxestudio',
   'mirakistudio',
   'demo',
   'test',
@@ -26,7 +30,25 @@ export function slugifySalonName(name: string): string {
   return (cleaned.slice(0, 30) || 'mysalon').replace(/^-+$/, 'mysalon');
 }
 
-export const artsByUmaSalon: {
+/** Trim and case-normalize a public site identifier without inventing a slug. */
+export function normalizeSiteIdentifier(identifier: unknown): string {
+  return String(identifier ?? '').trim().toLowerCase();
+}
+
+function isIgnorableLookupSchemaError(error: any): boolean {
+  const code = String(error?.code || '');
+  const message = String(error?.message || error || '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === '42703' ||
+    code === 'PGRST204' ||
+    message.includes('does not exist') ||
+    message.includes('could not find') ||
+    message.includes('column') && message.includes('schema cache')
+  );
+}
+
+export const defaultDemoSalon: {
   profile: SalonProfile;
   services: SalonService[];
   stylists: Stylist[];
@@ -34,27 +56,27 @@ export const artsByUmaSalon: {
   profile: {
     ownerId: null,
     businessType: 'hair_salon',
-    businessName: 'Arts By Uma',
-    ownerName: 'Uma',
+    businessName: 'Nexora Hair Studio',
+    ownerName: 'Studio Director',
     ownerRole: 'Founder & Master Stylist',
-    phone: '+91 98450 77654',
-    whatsapp: '+91 98450 77654',
-    email: 'hello@artsbyuma.com',
-    tagline: 'Precision Cuts, Creative Hair Artistry & Luxury Nail Lounge',
+    phone: '+91 98000 00000',
+    whatsapp: '+91 98000 00000',
+    email: 'contact@nexora.in',
+    tagline: 'Precision Cuts, Creative Hair Artistry & Luxury Salon Lounge',
     about:
-      'Welcome to Arts By Uma. Founded by Uma, our boutique studio brings together master precision haircuts, bespoke balayage, sculpted gel nail art, and restorative hair spa therapies in a luxury sanctuary. We craft personalized looks that elevate your confidence and natural beauty.',
-    ownerPhotoUrl: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=500&q=80',
+      'Welcome to our boutique studio. We bring together master precision haircuts, bespoke balayage, sculpted gel nail art, and restorative hair spa therapies in a luxury sanctuary. We craft personalized looks that elevate your confidence and natural beauty.',
+    ownerPhotoUrl: '',
     coverImageUrl: 'https://images.unsplash.com/photo-1560066984-138dadb4c035?auto=format&fit=crop&w=1200&q=80',
     themePreset: 'slate_silver',
     currency: '₹',
-    subdomain: 'arts-by-uma',
+    subdomain: 'demo',
     address: '100 Feet Road, 12th Main, Indiranagar',
     city: 'Bengaluru',
     postalCode: '560038',
     state: 'Karnataka',
-    instagramHandle: 'arts_by_uma',
+    instagramHandle: 'nexorastudio',
     requireDeposit: true,
-    depositPercentage: 20,
+    depositPercentage: REQUIRED_ADVANCE_PERCENT,
     themeAccentKey: 'slate',
     whiteLabelEnabled: true,
   },
@@ -70,10 +92,10 @@ export const artsByUmaSalon: {
     { id: 'hs-9', name: 'Express Glow Organic Cleanup & De-Tan', category: 'Skin & Spa', description: 'Gentle fruit peel scrub, pore steam, blackhead removal, and saffron brightening mask.', icon: 'sparkles', price: 850, durationMinutes: 40, popular: false, showDuration: true },
   ],
   stylists: [
-    { id: 'hs-st-uma', name: 'Uma', role: 'Founder & Master Stylist', avatarUrl: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=400&q=80', bio: 'Founder with 12+ years of experience. Specializes in precision structural cuts, dimensional color, and bespoke nail couture.', phone: '+91 98450 77654', specialties: ['Structural Cuts', 'Balayage Color', 'Keratin Smoothing', 'Gel-X Extensions'], assignedServices: ['hs-1', 'hs-3', 'hs-4', 'hs-5', 'hs-7'], rating: 4.98, commissionRate: 35, status: 'Available', accessRole: 'Manager (Full Access)', hidePhone: false, schedule: [] },
-    { id: 'hs-st-1', name: 'Ananya Sharma', role: 'Senior Precision Stylist', avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=400&q=80', bio: 'Senior colorist and stylist with extensive background in balayage, ombre, and volume blowouts.', phone: '+91 98450 12890', specialties: ['Precision Fringes', 'Balayage & Color', 'Volume Blowouts'], assignedServices: ['hs-1', 'hs-2', 'hs-3', 'hs-5'], rating: 4.95, commissionRate: 30, status: 'Available', accessRole: 'Service Provider (Assigned)', hidePhone: false, schedule: [] },
-    { id: 'hs-st-2', name: 'Rohan Kapoor', role: 'Stylist & Hair Craftsman', avatarUrl: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=400&q=80', bio: 'Men and women haircut specialist with expertise in dry cutting, skin fades, and textured styling.', phone: '+91 98450 33412', specialties: ['Dry Cutting', 'Men & Women Styling', 'Fade Geometry'], assignedServices: ['hs-1', 'hs-2', 'hs-6'], rating: 4.92, commissionRate: 25, status: 'Available', accessRole: 'Service Provider (Assigned)', hidePhone: false, schedule: [] },
-    { id: 'hs-st-3', name: 'Kavita Deshmukh', role: 'Hair Texture & Scalp Specialist', avatarUrl: 'https://images.unsplash.com/photo-1567532939604-b6b5b0db2604?auto=format&fit=crop&w=400&q=80', bio: 'Trichology-trained scalp and hair botox specialist focusing on restorative therapies.', phone: '+91 98450 99881', specialties: ['Hair Botox', 'Scalp Analysis', 'Thermal Tongs'], assignedServices: ['hs-5', 'hs-6', 'hs-9'], rating: 4.89, commissionRate: 25, status: 'Available', accessRole: 'Service Provider (Assigned)', hidePhone: false, schedule: [] },
+    { id: 'hs-st-10', name: 'Elena', role: 'Founder & Master Stylist', avatarUrl: '', bio: 'Founder with 12+ years of experience. Specializes in precision structural cuts, dimensional color, and bespoke nail couture.', phone: '+91 98000 00001', specialties: ['Structural Cuts', 'Balayage Color', 'Keratin Smoothing', 'Gel-X Extensions'], assignedServices: ['hs-1', 'hs-3', 'hs-4', 'hs-5', 'hs-7'], rating: 4.98, commissionRate: 35, status: 'Available', accessRole: 'Manager (Full Access)', hidePhone: false, schedule: [] },
+    { id: 'hs-st-1', name: 'Ananya Sharma', role: 'Senior Precision Stylist', avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=400&q=80', bio: 'Senior colorist and stylist with extensive background in balayage, ombre, and volume blowouts.', phone: '+91 98000 00002', specialties: ['Precision Fringes', 'Balayage & Color', 'Volume Blowouts'], assignedServices: ['hs-1', 'hs-2', 'hs-3', 'hs-5'], rating: 4.95, commissionRate: 30, status: 'Available', accessRole: 'Service Provider (Assigned)', hidePhone: false, schedule: [] },
+    { id: 'hs-st-2', name: 'Rohan Kapoor', role: 'Stylist & Hair Craftsman', avatarUrl: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=400&q=80', bio: 'Men and women haircut specialist with expertise in dry cutting, skin fades, and textured styling.', phone: '+91 98000 00003', specialties: ['Dry Cutting', 'Men & Women Styling', 'Fade Geometry'], assignedServices: ['hs-1', 'hs-2', 'hs-6'], rating: 4.92, commissionRate: 25, status: 'Available', accessRole: 'Service Provider (Assigned)', hidePhone: false, schedule: [] },
+    { id: 'hs-st-3', name: 'Kavita Deshmukh', role: 'Hair Texture & Scalp Specialist', avatarUrl: 'https://images.unsplash.com/photo-1567532939604-b6b5b0db2604?auto=format&fit=crop&w=400&q=80', bio: 'Trichology-trained scalp and hair botox specialist focusing on restorative therapies.', phone: '+91 98000 00004', specialties: ['Hair Botox', 'Scalp Analysis', 'Thermal Tongs'], assignedServices: ['hs-5', 'hs-6', 'hs-9'], rating: 4.89, commissionRate: 25, status: 'Available', accessRole: 'Service Provider (Assigned)', hidePhone: false, schedule: [] },
   ],
 };
 
@@ -88,7 +110,33 @@ export interface SiteLookupDeps {
  * table) to the app's SalonProfile shape.
  */
 export function mapProfileRow(row: any): SalonProfile {
-  if (!row) return artsByUmaSalon.profile;
+  if (!row) {
+    return {
+      businessType: 'hair_salon',
+      businessName: '',
+      ownerName: '',
+      ownerRole: '',
+      phone: '',
+      whatsapp: '',
+      email: '',
+      tagline: '',
+      about: '',
+      ownerPhotoUrl: '',
+      coverImageUrl: '',
+      themePreset: 'slate_silver',
+      currency: '₹',
+      subdomain: '',
+      address: '',
+      city: '',
+      postalCode: '',
+      state: '',
+      instagramHandle: '',
+      requireDeposit: false,
+      depositPercentage: REQUIRED_ADVANCE_PERCENT,
+      themeAccentKey: 'slate',
+      whiteLabelEnabled: true,
+    };
+  }
 
   const config = row.data?.editor_profile && typeof row.data.editor_profile === 'object' ? row.data.editor_profile : {};
   const data = { ...(row.data || {}), ...Object.fromEntries(Object.entries(config).map(([key,value]) => [key.replace(/[A-Z]/g,c=>'_'+c.toLowerCase()),value])) };
@@ -96,14 +144,14 @@ export function mapProfileRow(row: any): SalonProfile {
   const businessName = row.salon_name || row.name || '';
   const phone = row.phone_number ?? row.phone ?? row.mobile ?? '';
   const whatsapp = row.whatsapp || phone;
-  const subdomain = row.slug || row.subdomain || slugifySalonName(businessName);
+  const subdomain = row.__resolved_public_slug || row.slug || row.subdomain || data.subdomain || config.subdomain || slugifySalonName(businessName);
   const city = row.city ?? row.location_city ?? '';
   const address = row.full_address ?? row.address ?? row.location_address ?? '';
   const postalCode = row.postal_code ?? row.pincode ?? row.location_pincode ?? '';
   const state = row.state ?? '';
 
   return {
-    ...config,
+    isVerified: row.is_verified === true || row.verified === true,
     workingHoursMonFri: workingHours.monFri || (row.opening_time ? `${row.opening_time} - ${row.closing_time}` : ''),
     workingHoursSat: workingHours.saturday || '',
     workingHoursSun: workingHours.sunday || '',
@@ -138,12 +186,30 @@ export function mapProfileRow(row: any): SalonProfile {
     tiktokProfile: row.tiktok_profile || data.tiktok_profile || undefined,
     googleBusinessUrl: row.google_business_url || data.google_business_url || undefined,
     requireDeposit: row.require_deposit ?? data.require_deposit ?? false,
-    depositPercentage: row.deposit_percentage ?? data.deposit_percentage ?? 20,
+    // The advance is fixed at 25% — a legacy row holding 20 must not be
+    // served to the public site or echoed back into the next save.
+    depositPercentage: REQUIRED_ADVANCE_PERCENT,
     themeAccentKey: row.theme_accent_key || data.theme_accent_key || 'slate',
+    primaryColor: row.primary_color || data.primary_color || undefined,
+    secondaryColor: row.secondary_color || data.secondary_color || undefined,
+    backgroundColor: row.background_color || data.background_color || undefined,
+    headingStyle: row.heading_style || data.heading_style || undefined,
+    buttonStyle: row.button_style || data.button_style || undefined,
+    borderRadius: row.border_radius || data.border_radius || undefined,
+    appearance: row.appearance || data.appearance || undefined,
+    offers: Array.isArray(row.offers) ? row.offers : (Array.isArray(data.offers) ? data.offers : []),
+    promotionalBanner: row.promotional_banner || data.promotional_banner || config.promotionalBanner || undefined,
+    sectionVisibility: row.template_settings?.sectionVisibility || data.template_settings?.sectionVisibility || config.sectionVisibility || undefined,
+    sectionHeadings: row.template_settings?.sectionHeadings || data.template_settings?.sectionHeadings || config.sectionHeadings || undefined,
+    socialVideos: Array.isArray(config.socialVideos) ? config.socialVideos : (Array.isArray(data.social_videos) ? data.social_videos : undefined),
+    lookbookPhotos: Array.isArray(config.lookbookPhotos) ? config.lookbookPhotos : (Array.isArray(data.lookbook_photos) ? data.lookbook_photos : undefined),
+    // The public site payload must carry this setting. Legacy rows with no
+    // value retain the database/product default instead of being treated as off.
+    acceptsOnlineBookings: row.accepts_online_bookings ?? data.accepts_online_bookings ?? true,
     customAccentColor: row.custom_accent_color || data.custom_accent_color || undefined,
     landmark: row.landmark || row.location_landmark || undefined,
     foundingYear: row.founding_year || data.founding_year || undefined,
-    whiteLabelEnabled: row.white_label_enabled ?? true,
+    whiteLabelEnabled: row.white_label_enabled ?? data.white_label_enabled ?? config.whiteLabelEnabled ?? true,
   };
 }
 
@@ -154,11 +220,18 @@ export function mapServiceRow(row: any): SalonService {
     name: row.name,
     category: row.category || 'General',
     description: row.description || '',
+    imageUrl: row.image_url || row.imageUrl || undefined,
     icon: row.icon || 'sparkles',
     price,
     durationMinutes: row.duration_minutes ?? 45,
     popular: row.popular ?? row.is_featured ?? false,
     showDuration: row.show_duration ?? true,
+    // There is no `services.gender` column (supabase/migrations/00001_init.sql:109);
+    // the owner's website editor payload is the only source, merged in by
+    // `mergeServicePresentation`. Passing the column through when a deployment
+    // does add one costs nothing and keeps the customer gender filter honest —
+    // an unmapped field is why every salon used to look unisex-only.
+    gender: normalizeServiceGender(row?.gender),
   };
 }
 
@@ -181,6 +254,116 @@ export function mapStylistRow(row: any): Stylist {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Editor-state fallback for the PUBLIC site
+// ---------------------------------------------------------------------------
+// A published salon can exist in `salons` while its catalogue was never
+// mirrored into `services`/`staff` (saves that predate the normalized mirror,
+// or a workspace whose rows live under another salon id). The public site then
+// rendered an empty template, which reads as "the website did not open".
+//
+// The editor draft is therefore consulted as a FALLBACK only:
+//   • the normalized catalogue always wins when it has rows (it is what the
+//     booking engine and every RLS-protected read use);
+//   • catalogue rows stay authoritative, including explicit empty results;
+//   • the draft only fills EMPTY profile text fields — never overwrites
+//     published values.
+// Nothing here can widen access: the read is scoped to the salon's own owner
+// and every failure degrades to "no fallback".
+// ---------------------------------------------------------------------------
+
+async function readOwnerEditorState(
+  deps: SiteLookupDeps,
+  ownerId: unknown,
+  deadlineAt?: number
+): Promise<any | null> {
+  const id = String(ownerId ?? '').trim();
+  if (!id || deps.isMockSupabase) return null;
+  try {
+    const res = await runDb(
+      () => deps.db.from('owner_editor_state').select('state').eq('owner_id', id).maybeSingle(),
+      // Best effort only: a public page must not pay for a second round-trip
+      // (or a retry delay) when the draft cannot be read.
+      { label: 'public editor state fallback', timeoutMs: DEFAULT_DB_TIMEOUT_MS, deadlineAt, retry: false }
+    );
+    const state = res?.data?.state;
+    return state && typeof state === 'object' ? state : null;
+  } catch {
+    // Unreadable draft (missing table, RLS, timeout) is not a site failure.
+    return null;
+  }
+}
+
+/** Resolve the owner behind a published salon without exposing that identity. */
+async function resolvePublishedOwnerId(deps: SiteLookupDeps, salon: any, deadlineAt?: number): Promise<string | null> {
+  const direct = salon?.owner_id || salon?.ownerId || salon?.data?.owner_id || salon?.data?.editor_profile?.ownerId;
+  if (typeof direct === 'string' && direct.trim()) return direct.trim();
+  const organizationId = salon?.organization_id;
+  if (!organizationId || deps.isMockSupabase) return null;
+  try {
+    const result = await runDb(
+      () => deps.db.from('organization_members').select('user_id').eq('organization_id', organizationId).in('role', ['owner', 'manager']).eq('status', 'active').order('created_at').limit(1).maybeSingle(),
+      { label: 'public salon owner resolution', timeoutMs: DEFAULT_DB_TIMEOUT_MS, deadlineAt, retry: false },
+    );
+    return typeof result?.data?.user_id === 'string' ? result.data.user_id : null;
+  } catch {
+    return null;
+  }
+}
+
+function publicLoyaltyConfig(row: any, editorState: any): any | null {
+  const source = editorState?.loyaltyConfig || row;
+  if (!source || source.program_enabled === false || source.programEnabled === false) return { programEnabled: false };
+  const enabled = source.program_enabled ?? source.programEnabled;
+  if (enabled !== true) return null;
+  return {
+    programEnabled: true,
+    pointsPerVisit: Number(source.points_per_visit ?? source.pointsPerVisit ?? 0),
+    pointsPerHundredSpent: Number(source.points_per_hundred_spent ?? source.pointsPerHundredSpent ?? 0),
+    tierThresholds: source.tier_thresholds || source.tierThresholds || {},
+    tierMultipliers: source.tier_multipliers || source.tierMultipliers || {},
+    rewards: Array.isArray(source.rewards) ? source.rewards.filter((reward: any) => reward?.isActive !== false) : [],
+  };
+}
+
+/**
+ * Fill only the EMPTY public text/media fields from the editor draft.
+ * A published value is never replaced, and identity/contact columns that the
+ * public site renders from the salon row (name, phone, city…) are untouched.
+ */
+export function fillProfileFromEditorState(profile: SalonProfile, draft: unknown): SalonProfile {
+  if (!draft || typeof draft !== 'object') return profile;
+  const source = draft as Record<string, any>;
+  const draftPresentation = applyPublicWebsiteContent({} as SalonProfile, source);
+  const merged: SalonProfile = { ...profile };
+  for (const [key, value] of Object.entries(draftPresentation)) {
+    const current = (profile as any)[key];
+    if (current === undefined || current === null || (typeof current === 'string' && !current.trim())) (merged as any)[key] = value;
+  }
+  const fill = (key: keyof SalonProfile, value: unknown) => {
+    const current = (merged as Record<string, any>)[key];
+    if (current !== undefined && current !== null && String(current).trim() !== '') return;
+    const next = typeof value === 'string' ? value.trim() : '';
+    if (next) (merged as Record<string, any>)[key] = next;
+  };
+  fill('tagline', source.tagline);
+  fill('about', source.about);
+  fill('instagramHandle', source.instagramHandle);
+  fill('facebookPage', source.facebookPage);
+  fill('youtubeChannel', source.youtubeChannel);
+  fill('landmark', source.landmark);
+  fill('themeAccentKey', source.themeAccentKey);
+  fill('themePreset', source.themePreset);
+  fill('areaLocality', source.areaLocality);
+  if (profile.latitude === undefined && typeof source.latitude === 'number' && Number.isFinite(source.latitude) && Math.abs(source.latitude) <= 90) {
+    merged.latitude = Number(source.latitude);
+  }
+  if (profile.longitude === undefined && typeof source.longitude === 'number' && Number.isFinite(source.longitude) && Math.abs(source.longitude) <= 180) {
+    merged.longitude = Number(source.longitude);
+  }
+  return merged;
+}
+
 /**
  * Resolve a salon and its catalogue by subdomain or custom domain.
  * Live reads use the normalized salon catalogue and propagate database failures.
@@ -192,38 +375,115 @@ export async function lookupSalon(
   isCustomDomain = false,
   deadlineAt?: number
 ): Promise<{ found: boolean; salon: any; error?: any }> {
-  const sub = identifier.toLowerCase().trim();
+  const sub = normalizeSiteIdentifier(identifier);
   if (!sub) return { found: false, salon: null };
 
   if (deps.isMockSupabase) {
-    const s = deps.mockSalons[sub] || (DEMO_SUBDOMAINS.has(sub) ? artsByUmaSalon : null);
+    const s = deps.mockSalons[sub] || (DEMO_SUBDOMAINS.has(sub) ? defaultDemoSalon : null);
     return { found: !!s, salon: s || null };
   }
 
   try {
-    const queryCol = isCustomDomain ? 'data->editor_profile->>customDomain' : 'slug';
-    const salonRes = await runDb(
-      () => deps.db.from('salons').select('*').eq(queryCol, sub).eq('is_active', true).maybeSingle(),
-      { label: 'public salon lookup', timeoutMs: DEFAULT_DB_TIMEOUT_MS, deadlineAt }
+    const runSalonLookup = (column: string, label: string) => runDb(
+      () => {
+        const query: any = deps.db.from('salons').select('*');
+        const filtered = typeof query.ilike === 'function'
+          ? query.ilike(column, sub)
+          : query.eq(column, sub);
+        return filtered
+          .eq('is_active', true)
+          .limit(1)
+          .maybeSingle();
+      },
+      { label, timeoutMs: DEFAULT_DB_TIMEOUT_MS, deadlineAt }
     );
-    if (salonRes.error) return { found: false, salon: null, error: salonRes.error };
-    if (!salonRes.data) return { found: false, salon: null };
-    const salonRow = salonRes.data;
-    const [servicesRes, staffRes, hoursRes] = await Promise.all([
-      runDb(() => deps.db.from('services').select('*').eq('salon_id', salonRow.id).eq('is_active', true).eq('is_bookable_online', true).order('display_order'),
+
+    const lookupColumns = isCustomDomain
+      ? ['custom_domain', 'data->editor_profile->>customDomain', 'data->editor_profile->>custom_domain']
+      : ['slug', 'data->editor_profile->>subdomain', 'subdomain'];
+
+    let salonRow: any = null;
+    for (const column of lookupColumns) {
+      const salonRes = await runSalonLookup(column, `public salon lookup (${column})`);
+      if (salonRes.error) {
+        if (isIgnorableLookupSchemaError(salonRes.error)) continue;
+        return { found: false, salon: null, error: salonRes.error };
+      }
+      if (salonRes.data) {
+        salonRow = { ...salonRes.data, __resolved_public_slug: sub };
+        break;
+      }
+    }
+
+    if (!salonRow && !isCustomDomain) {
+      const websiteRes = await runDb(
+        () => {
+          const query: any = deps.db.from('websites').select('*');
+          const filtered = typeof query.ilike === 'function'
+            ? query.ilike('slug', sub)
+            : query.eq('slug', sub);
+          return filtered.limit(1).maybeSingle();
+        },
+        { label: 'public website lookup (slug)', timeoutMs: DEFAULT_DB_TIMEOUT_MS, deadlineAt }
+      );
+      if (websiteRes.error) {
+        if (!isIgnorableLookupSchemaError(websiteRes.error)) {
+          return { found: false, salon: null, error: websiteRes.error };
+        }
+      } else if (websiteRes.data) {
+        const websiteRow: any = websiteRes.data;
+        const salonId = websiteRow.salon_id || websiteRow.salonId || websiteRow.salon?.id || websiteRow.id;
+        salonRow = {
+          ...websiteRow.salon,
+          ...websiteRow,
+          id: salonId,
+          name: websiteRow.name || websiteRow.title || websiteRow.salon_name || websiteRow.salon?.name,
+          data: websiteRow.data || websiteRow.config || websiteRow.salon?.data || {},
+          __resolved_public_slug: sub,
+          __catalogue_salon_id: salonId,
+        };
+      }
+    }
+
+    if (!salonRow) return { found: false, salon: null };
+    const catalogueSalonId = salonRow.__catalogue_salon_id || salonRow.id;
+    const ownerId = await resolvePublishedOwnerId(deps, salonRow, deadlineAt);
+
+    const [servicesRes, staffRes, hoursRes, rawEditorState, loyaltyRes] = await Promise.all([
+      runDb(() => deps.db.from('services').select('*').eq('salon_id', catalogueSalonId).eq('is_active', true).or('is_bookable_online.is.true,is_bookable_online.is.null').order('display_order'),
         { label: 'public salon services', timeoutMs: DEFAULT_DB_TIMEOUT_MS, deadlineAt }),
-      runDb(() => deps.db.from('staff').select('id,name,full_name,role_title,bio,avatar_path,profile_photo_url,employment_status,staff_services(service_id,is_active)').eq('salon_id', salonRow.id).eq('is_active', true).eq('is_public', true),
+      runDb(() => deps.db.from('staff').select('id,name,full_name,role_title,bio,avatar_path,profile_photo_url,employment_status,staff_services(service_id,is_active)').eq('salon_id', catalogueSalonId).eq('is_active', true).eq('is_public', true),
         { label: 'public salon staff', timeoutMs: DEFAULT_DB_TIMEOUT_MS, deadlineAt }),
-      runDb(() => deps.db.from('salon_hours').select('day_of_week,opens_at,closes_at,is_closed').eq('salon_id',salonRow.id),
+      runDb(() => deps.db.from('salon_hours').select('day_of_week,opens_at,closes_at,is_closed').eq('salon_id',catalogueSalonId),
         { label: 'public salon hours', timeoutMs: DEFAULT_DB_TIMEOUT_MS, deadlineAt }),
+      readOwnerEditorState(deps, ownerId, deadlineAt),
+      ownerId
+        ? runDb(() => deps.db.from('loyalty_config').select('*').eq('owner_id', ownerId).maybeSingle(),
+          { label: 'public loyalty programme', timeoutMs: DEFAULT_DB_TIMEOUT_MS, deadlineAt, retry: false })
+        : Promise.resolve({ data: null, error: null }),
     ]);
-    if (hoursRes.error) return { found: false, salon: null, error: hoursRes.error };
-    if (servicesRes.error || staffRes.error) return { found: false, salon: null, error: servicesRes.error || staffRes.error };
+    // Optional legacy schema gaps may render an empty, unbookable catalogue.
+    // Never fabricate bookable services/staff from private editor draft IDs.
+    if (hoursRes.error && !isIgnorableLookupSchemaError(hoursRes.error)) return { found: false, salon: null, error: hoursRes.error };
+    if (servicesRes.error && !isIgnorableLookupSchemaError(servicesRes.error)) return { found: false, salon: null, error: servicesRes.error };
+    if (staffRes.error && !isIgnorableLookupSchemaError(staffRes.error)) return { found: false, salon: null, error: staffRes.error };
+
+    const editorState = scopedWebsiteSnapshot(rawEditorState, catalogueSalonId, salonRow.slug || sub) || scopedWebsiteSnapshot(salonRow.data?.editor_state, catalogueSalonId, salonRow.slug || sub);
+    const presentationServices = salonRow.data?.editor_services ?? editorState?.services;
+    const catalogueServices = (servicesRes.data || []).map(mapServiceRow);
+    const catalogueStylists = (staffRes.data || []).map(row => mapStylistRow({ ...row, hide_phone: true,
+      assigned_services: (row.staff_services || []).filter((link: any) => link.is_active).map((link: any) => link.service_id) }));
+    const profile = { ...applyPublicWebsiteContent(mapProfileRow(salonRow), salonRow.data?.editor_profile ?? salonRow.data), ownerId: undefined, ...publicHours(hoursRes.data || []) };
+
     return { found: true, salon: {
-      profile: { ...mapProfileRow(salonRow), ...publicHours(hoursRes.data || []) },
-      services: (servicesRes.data || []).map(mapServiceRow),
-      stylists: (staffRes.data || []).map(row => mapStylistRow({ ...row, hide_phone: true,
-        assigned_services: (row.staff_services || []).filter((link: any) => link.is_active).map((link: any) => link.service_id) })),
+      salonId: catalogueSalonId,
+      // Bookings use the normalized catalogue. Never resurrect hidden/retired
+      // services or private staff from a stale editor draft when it is empty.
+      profile: (() => { const published = fillProfileFromEditorState(profile, editorState?.profile); return { ...published, packages: published.packages?.map(p => ({ ...p, serviceIds: p.serviceIds.map(id => catalogId(catalogueSalonId, 'service', id)) })) }; })(),
+      services: mergeServicePresentation(catalogueServices, presentationServices, catalogueSalonId),
+      stylists: catalogueStylists,
+      selectedTemplateId: [salonRow.data?.selected_template_id, salonRow.template_key, salonRow.selected_template_id, editorState?.selectedTemplateId].find(value => typeof value === 'string' && value.trim()) || null,
+      loyaltyConfig: publicLoyaltyConfig(loyaltyRes.data, editorState),
     } };
   } catch (error) {
     return { found: false, salon: null, error };

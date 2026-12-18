@@ -43,6 +43,17 @@ after(() => {
 
 const PARTNER_ID = 'a0000000-0000-4000-8000-000000000001';
 
+/** The seven modules Part 3 promoted, with the URL each sidebar link must carry. */
+const PROMOTED_NAV_LINKS: Array<[string, string]> = [
+  ['earnings', '/partner/earnings'],
+  ['withdrawals', '/partner/withdrawals'],
+  ['marketing-materials', '/partner/marketing'],
+  ['partner-levels', '/partner/levels'],
+  ['leaderboards', '/partner/leaderboard'],
+  ['notifications', '/partner/notifications'],
+  ['support', '/partner/support'],
+];
+
 const PARTNER_ROW = {
   user_id: PARTNER_ID,
   referral_code: 'ALPHA01',
@@ -243,11 +254,24 @@ test('the dashboard boots through the real gate and renders the shell with backe
     const active = byData('partner-nav', 'dashboard').find((el) => el.getAttribute('aria-current') === 'page');
     assert.ok(active, 'Dashboard is the active section');
 
-    // Future modules are visible slots with a Soon badge, never links.
-    const earnings = byData('partner-planned', 'earnings');
-    assert.ok(earnings.length >= 2, 'Earnings has a sidebar + drawer slot');
-    assert.ok((earnings[0].textContent || '').includes('Soon'));
-    assert.equal(earnings[0].querySelector('a,button'), null, 'a planned slot is not clickable');
+    // The promoted modules are live anchors with their canonical URLs — no
+    // disabled "Soon" slots are left in the sidebar at all.
+    assert.equal(document.querySelectorAll('[data-partner-planned]').length, 0, 'no planned slots remain');
+    assert.ok(!(document.body.textContent || '').includes('Coming soon'), 'the Coming soon heading is gone');
+    for (const [key, href] of PROMOTED_NAV_LINKS) {
+      const links = byData('partner-nav', key);
+      assert.ok(links.length >= 2, `${key} renders in sidebar + drawer`);
+      for (const link of links) {
+        assert.equal(link.tagName, 'A', `${key} is a link, not a placeholder`);
+        assert.equal(link.getAttribute('href'), href, `${key} carries its real URL`);
+        assert.notEqual(link.getAttribute('aria-disabled'), 'true', `${key} is enabled`);
+      }
+    }
+    assert.equal(
+      byData('partner-nav', 'earnings').find((el) => el.getAttribute('aria-current') === 'page'),
+      undefined,
+      'an unvisited section is not marked current'
+    );
   } finally {
     await app.unmount();
     restoreFetch();
@@ -276,7 +300,7 @@ test('sidebar navigation drives the SPA: My Referral Code shows the code and the
     assert.ok(byText('h1', 'My Referral Code'), 'the header follows the section');
     const shareInput = document.querySelector('input[aria-label="Your referral link"]') as HTMLInputElement | null;
     assert.ok(shareInput, 'the share link input renders');
-    assert.equal(shareInput!.value, 'http://localhost:3000/signup?ref=ALPHA01');
+    assert.equal(shareInput!.value, 'http://localhost:3000/onboarding/signup?ref=ALPHA01');
 
     // Referred Users renders the real roll (rpc get_my_partner_referrals).
     await click(byData('partner-nav', 'referred-users')[0], 'the Referred Users nav item');
@@ -370,15 +394,22 @@ test('the profile dropdown opens, navigates to My Profile and logs out', async (
     assert.ok((menu!.textContent || '').includes('Meera Partner'), 'the name is in the user card');
     assert.ok((menu!.textContent || '').includes('meera@example.com'), 'the email is in the user card');
     assert.ok((menu!.textContent || '').includes(PARTNER_ID), 'the full partner id is in the user card');
-    // Account Settings is an honest "Soon" slot, not a fake link.
+    // Account Settings is a live entry — clicking it navigates to the page.
     const settings = menu!.querySelector('[data-partner-menu-item="account-settings"]');
-    assert.ok(settings, 'Account Settings has a slot');
-    assert.equal(settings!.getAttribute('aria-disabled'), 'true');
-    assert.equal(settings!.querySelector('a,button'), null, 'the planned slot is not clickable');
-    assert.ok((settings!.textContent || '').includes('Soon'));
+    assert.ok(settings, 'Account Settings is in the menu');
+    assert.equal(settings!.getAttribute('aria-disabled'), null, 'not a disabled slot');
+    assert.equal(settings!.tagName, 'BUTTON', 'a real button, not a planned placeholder');
+    assert.equal((settings!.textContent || '').includes('Soon'), false, 'no Soon badge');
+    await click(settings!, 'the Account Settings item');
+    assert.deepEqual(app.navigated.slice(-1), ['/partner/account-settings']);
+    assert.equal(button()!.getAttribute('aria-expanded'), 'false', 'navigating closes the dropdown');
 
-    // My Profile navigates to the profile section and closes the menu.
-    await click(menu!.querySelector('[data-partner-menu-item="profile"]'), 'the My Profile item');
+    // Reopen; My Profile navigates to the profile section and closes the menu.
+    await click(button(), 'the profile button');
+    await click(
+      document.querySelector('[data-partner-profile-menu] [data-partner-menu-item="profile"]'),
+      'the My Profile item'
+    );
     assert.deepEqual(app.navigated.slice(-1), ['/partner/profile']);
     assert.equal(button()!.getAttribute('aria-expanded'), 'false', 'navigating closes the dropdown');
 
@@ -425,7 +456,20 @@ test('the notifications dropdown shows the real recent-activity feed', async () 
     assert.ok((panel!.textContent || '').includes('New referral added'), 'real activity label from the RPC');
     assert.ok((panel!.textContent || '').includes('Referred user …00000002'), 'the referred user (masked ref)');
 
+    // The panel is a peek: it hands off to the real section instead of
+    // pretending to be the whole feed.
+    const openAll = document.querySelector('[data-partner-notifications-open-all]') as HTMLAnchorElement | null;
+    assert.ok(openAll, 'the panel links to the Notifications section');
+    assert.equal(openAll!.getAttribute('href'), '/partner/notifications');
+    await click(openAll, 'the All notifications link');
+    assert.deepEqual(app.navigated, ['/partner/notifications'], 'the hand-off navigates the SPA');
+    assert.equal(bell()!.getAttribute('aria-expanded'), 'false', 'the panel closes after the hand-off');
+    await app.rerender();
+    assert.ok(document.querySelector('[data-partner-module="notifications"]'), 'and lands on the live section');
+
     // Backdrop closes the dropdown.
+    await click(bell(), 'the notifications bell');
+    assert.ok(document.querySelector('[data-partner-notifications-panel]'), 'panel reopens');
     await click(document.querySelector('[data-partner-menu-backdrop]'), 'the menu backdrop');
     assert.equal(bell()!.getAttribute('aria-expanded'), 'false');
     assert.equal(document.querySelector('[data-partner-notifications-panel]'), null, 'panel removed on close');
@@ -486,7 +530,7 @@ test('a partner share link (?ref=CODE) pre-fills the onboarding referral code in
 
       // No link → no capture (the normal direct visit).
       window.history.replaceState(null, '', '/onboarding/referral');
-      assert.equal(readSharedReferralCode(), '');
+      assert.equal(readSharedReferralCode(), 'ALPHA01', 'intent survives query removal until account registration');
     } finally {
       await act(() => root.unmount());
       container.remove();

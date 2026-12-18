@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { lookupSalon, mapProfileRow } from '../server/siteLookup.js';
 import { ownerBookingChanges, findAuthorizedBooking, presentBooking, updateNormalizedBooking } from '../server/normalizedBookingAccess.js';
@@ -19,7 +20,9 @@ function database(answer: (call: Call) => any) {
       const q: any = {
         select(fields: any) { call.fields = fields; return q; },
         eq(k: string,v: any) { call.filters[k] = v; return q; },
+        ilike(k: string,v: any) { call.filters[k] = v; return q; },
         in(k: string,v: any) { call.filters[k] = v; return q; },
+        or(expression: string) { call.filters.or = expression; return q; },
         is(k: string,v: any) { call.filters[k] = v; return q; },
         order() { return q; }, limit() { return q; }, maybeSingle() { return q; },
         update(payload: any) { call.operation = 'update'; call.payload = payload; return q; },
@@ -39,7 +42,9 @@ test('live public lookup propagates catalogue failures and never substitutes dem
   const db = database(c => c.table === 'salons' ? result({ id: salonId, name: 'Real', slug: 'arts-by-uma' }) : { data: null, error });
   const response = await lookupSalon({ db: db as any, isMockSupabase: false, mockSalons: {} }, 'arts-by-uma');
   assert.equal(response.found, false); assert.equal(response.salon, null); assert.deepEqual(response.error, error);
-  assert.ok(db.calls.every(c => ['salons','services','staff','salon_hours'].includes(c.table)));
+  // `owner_editor_state` is the new read-only fallback for an empty public
+  // catalogue; every other table is still out of bounds for a public lookup.
+  assert.ok(db.calls.every(c => ['salons','services','staff','salon_hours','owner_editor_state'].includes(c.table)));
 });
 test('live empty catalogue stays empty and public staff query excludes private employment data', async () => {
   const db = database(c => result(c.table === 'salons' ? { id: salonId, name: 'Real', slug: 'arts-by-uma' } : []));
@@ -51,10 +56,29 @@ test('live empty catalogue stays empty and public staff query excludes private e
   const service = db.calls.find(c=>c.table==='services')!;
   assert.equal(service.filters.is_active, true); assert.equal(service.filters.salon_id, salonId);
 });
+
+test('public lookup trims and lowercases ?site slug and honors freshly edited editor subdomain', async () => {
+  const db = database(c => {
+    if (c.table === 'salons' && c.filters.slug) return result(null);
+    if (c.table === 'salons' && c.filters['data->editor_profile->>subdomain']) {
+      return result({ id: salonId, name: 'Star Salon', slug: 'hellosalon', data: { editor_profile: { subdomain: 'star-salon' } } });
+    }
+    return result([]);
+  });
+  const response = await lookupSalon({ db: db as any, isMockSupabase: false, mockSalons: {} }, '  Star-Salon  ');
+  assert.equal(response.found, true);
+  assert.equal(response.salon.profile.subdomain, 'star-salon');
+  assert.equal(db.calls.find(c => c.table === 'salons' && c.filters.slug)?.filters.slug, 'star-salon');
+  assert.equal(db.calls.find(c => c.table === 'salons' && c.filters['data->editor_profile->>subdomain'])?.filters['data->editor_profile->>subdomain'], 'star-salon');
+});
 test('canonical salon contact overrides stale editor snapshot without supplying invented contact', () => {
   const profile = mapProfileRow({ id: salonId, name: 'Mine', city: 'Jaipur', area: 'Jhotwara', phone: 'new', data: { editor_profile: { city: 'Old', phone: 'old' } } });
   assert.equal(profile.city,'Jaipur'); assert.equal(profile.phone,'new'); assert.equal(profile.areaLocality,'Jhotwara');
   assert.equal(profile.email,''); assert.equal(profile.ownerId,undefined);
+});
+test('site payload includes online booking state and defaults legacy rows to enabled', () => {
+  assert.equal(mapProfileRow({ name:'Mine', accepts_online_bookings:false }).acceptsOnlineBookings,false);
+  assert.equal(mapProfileRow({ name:'Mine', accepts_online_bookings:null }).acceptsOnlineBookings,true);
 });
 test('booking lookup requires customer or verified organization membership and rejects cross-tenant ids', async () => {
   const db = database(c => result(c.table==='organization_members' ? [{organization_id:'org-mine'}] : c.table==='salons' ? [{id:salonId}] : null));
@@ -96,8 +120,11 @@ test('normalized create uses server catalogue, caller RPC and stable idempotency
   assert.equal(args.p_customer_name,'Riya Sharma');
   assert.equal(args.p_customer_phone,'9876543210');
   const key = args.p_idempotency_key;
+  (body.booking as any).staff_id = 'any_available';
   await createNormalizedBooking(db,{headers:{authorization:'Bearer customer-token'}},actor,body,null,integrations);
   assert.equal(args.p_idempotency_key,key);
+  assert.equal(args.p_staff_id, null, 'any available specialist is allocated by the database');
+  assert.ok(!db.calls.some(c => c.table === 'staff'));
 });
 test('customer booking projection removes internal notes and retains saved review', () => {
   const value = presentBooking({...row(),internal_note:'private',created_by:'employee',idempotency_key:'secret',review:{rating:4,review_text:'Good',updated_at:'2026-10-10'}});
@@ -126,4 +153,141 @@ test('normalized check-in verifies salon membership and persists today’s arriv
   const write = db.calls.find(c=>c.operation==='update')!;
   assert.equal(write.filters.salon_id,salonId); assert.equal(write.filters.status,'confirmed');
   assert.equal(db.calls.find(c=>c.table==='organization_members')?.filters.user_id,actor);
+});
+
+test('public site response projects only the requested tenant and excludes editor-private fields', async () => {
+  const db = database(c => result(c.table === 'salons'
+    ? { id: salonId, slug: 'arts-by-uma', name: 'Uma', owner_id: actor,
+        data: { editor_profile: { ownerId: actor, businessName: 'Uma',
+          privateNotes: 'SECRET', partnerCommission: 999, internalToken: 'SECRET' } } }
+    : []));
+  const response = await lookupSalon({ db: db as any, isMockSupabase: false, mockSalons: {} }, 'arts-by-uma');
+  assert.equal(response.found, true);
+  const json = JSON.stringify(response.salon);
+  assert.ok(!json.includes('SECRET'));
+  assert.ok(!json.includes('partnerCommission'));
+  assert.ok(!json.includes(actor));
+  assert.equal(db.calls.find(c => c.table === 'salons')?.filters.slug, 'arts-by-uma');
+});
+
+// ---------------------------------------------------------------------------
+// PUBLIC SITE CONTENT — the published catalogue is primary, the owner's saved
+// editor draft is the fallback when the catalogue was never mirrored.
+//
+// A salon row can exist with `slug = hello` while `services`/`staff` hold no
+// mirrored rows for it. The public site then rendered an empty template, which
+// reads to the owner as "my website did not open".
+// ---------------------------------------------------------------------------
+function catalogueDatabase(options: {
+  services?: any[];
+  staff?: any[];
+  editorState?: any;
+  salonRow?: Record<string, any>;
+}) {
+  const { services = [], staff = [], editorState = null, salonRow = {} } = options;
+  return database(c => {
+    if (c.table === 'salons') return result({ id: salonId, slug: 'hello', name: 'Star Salon', owner_id: actor, ...salonRow });
+    if (c.table === 'services') return result(services);
+    if (c.table === 'staff') return result(staff);
+    if (c.table === 'owner_editor_state') return result(editorState ? { owner_id: actor, state: editorState } : null);
+    return result([]);
+  });
+}
+
+test('an empty public catalogue stays empty; a scoped draft supplies only presentation metadata', async () => {
+  const db = catalogueDatabase({
+    editorState: {
+      selectedTemplateId: 'nail_studio',
+      profile: { subdomain: 'hello', businessName: 'Star Salon', tagline: 'Precision nail art', about: 'Studio story' },
+      services: [{ id: 's1', name: 'Gel Extensions', category: 'Nail Couture', price: 2400, durationMinutes: 90 }],
+      stylists: [{ id: 'st1', name: 'Elena', role: 'Founder', phone: '+91 98000 00001' }],
+    },
+  });
+  const response = await lookupSalon({ db: db as any, isMockSupabase: false, mockSalons: {} }, 'hello');
+  assert.equal(response.found, true);
+  assert.deepEqual(response.salon.services, []);
+  assert.deepEqual(response.salon.stylists, []);
+  // The owner's chosen template travels with the public payload.
+  assert.equal(response.salon.selectedTemplateId, 'nail_studio');
+  // Profile gaps are filled; published values are never invented.
+  assert.equal(response.salon.profile.tagline, 'Precision nail art');
+  // A visitor must never receive a staff member's private number.
+  assert.equal(JSON.stringify(response.salon).includes('98000 00001'), false);
+});
+
+test('mirrored catalogue wins over the editor draft', async () => {
+  const db = catalogueDatabase({
+    services: [{ id: 'svc-uuid', name: 'Published Cut', price_paise: 75000, duration_minutes: 45, is_active: true }],
+    staff: [{ id: 'staff-uuid', name: 'Published Stylist', role_title: 'Senior', is_active: true, is_public: true }],
+    editorState: {
+      selectedTemplateId: 'barber',
+      salonId,
+      services: [{ id: 's1', name: 'Draft Only Service', price: 10, durationMinutes: 10 }],
+      stylists: [{ id: 'st1', name: 'Draft Only Stylist' }],
+    },
+  });
+  const response = await lookupSalon({ db: db as any, isMockSupabase: false, mockSalons: {} }, 'hello');
+  assert.deepEqual(response.salon.services.map((s: any) => s.name), ['Published Cut']);
+  assert.deepEqual(response.salon.stylists.map((s: any) => s.name), ['Published Stylist']);
+  assert.equal(response.salon.selectedTemplateId, 'barber');
+});
+
+test('editor draft never overrides published profile values and unreadable drafts stay silent', async () => {
+  const db = catalogueDatabase({
+    salonRow: { city: 'Jaipur', tagline: 'published tagline' },
+    editorState: { profile: { tagline: 'draft tagline', city: 'Mumbai' }, services: [], stylists: [] },
+  });
+  const response = await lookupSalon({ db: db as any, isMockSupabase: false, mockSalons: {} }, 'hello');
+  assert.equal(response.salon.profile.tagline, 'published tagline');
+  assert.equal(response.salon.profile.city, 'Jaipur');
+  assert.equal(response.salon.selectedTemplateId, null);
+
+  const failing = database(c => c.table === 'salons'
+    ? result({ id: salonId, slug: 'hello', name: 'Star Salon', owner_id: actor })
+    : c.table === 'owner_editor_state'
+      ? { data: null, error: { code: '42501', message: 'permission denied' } }
+      : result([]));
+  const fallback = await lookupSalon({ db: failing as any, isMockSupabase: false, mockSalons: {} }, 'hello');
+  assert.equal(fallback.found, true);
+  assert.deepEqual(fallback.salon.services, []);
+  assert.equal(fallback.salon.selectedTemplateId, null);
+});
+
+test('malformed owner drafts cannot fabricate free services or public stylists', async () => {
+  const db = catalogueDatabase({
+    editorState: {
+      services: [{ name: '  ' }, null, { id: 'ok', name: 'Valid Service', price: 'not-a-number', durationMinutes: -5 }, { id: 'x', name: 'Second' }],
+      stylists: [null, { name: 'No Id Stylist' }, { id: 'y' }],
+    },
+  });
+  const response = await lookupSalon({ db: db as any, isMockSupabase: false, mockSalons: {} }, 'hello');
+  assert.deepEqual(response.salon.services, []);
+  assert.deepEqual(response.salon.stylists, []);
+});
+
+test('normalized checkout refuses underpaid or invalid prices before creating a booking', async () => {
+ const body:any={subdomain:'mine',idempotency_key:'advance-test',payment:{razorpay_order_id:'order-1'},booking:{service_id:'cut',booking_date:'2026-10-10',time_slot:'10:00',customer_name:'Riya',customer_phone:'9876543210'}};
+ let writes=0;
+ const integrations:any={gateway:()=>({fetchPayment:async()=>({captured:true,orderId:'order-1',currency:'INR',amountPaidRupees:1})}),userDatabase:()=>({rpc:async()=>{writes++;return result(bookingId);}})};
+ const db=database(c=>result(c.table==='salons'?{id:salonId,timezone:'Asia/Kolkata'}:c.table==='services'?[{id:serviceId,price_paise:49900}]:null));
+ await assert.rejects(createNormalizedBooking(db,{headers:{authorization:'Bearer token'}},actor,body,'pay-1',integrations),(e:any)=>e.code==='payment_advance_insufficient');
+ assert.equal(writes,0);
+ assert.equal(db.calls.find(c=>c.table==='salons')?.filters.deleted_at,null);
+ for(const price of [NaN,Infinity,-1,0,1.5]) {
+   const invalid=database(c=>result(c.table==='salons'?{id:salonId,timezone:'Asia/Kolkata'}:[{id:serviceId,price_paise:price}]));
+   await assert.rejects(createNormalizedBooking(invalid,{headers:{authorization:'Bearer token'}},actor,body,null,integrations),(e:any)=>e.code==='invalid_service_price');
+ }
+ assert.equal(writes,0);
+});
+
+test('a captured 25% advance creates the booking and records the verified payment', async () => {
+ const body:any={subdomain:'mine',idempotency_key:'advance-valid',payment:{razorpay_order_id:'order-1'},booking:{service_id:'cut',booking_date:'2026-10-10',time_slot:'10:00',customer_name:'Riya',customer_phone:'9876543210'}};
+ const db:any=database(c=>result(c.table==='salons'?{id:salonId,timezone:'Asia/Kolkata'}:c.table==='services'?[{id:serviceId,price_paise:49900}]:c.table==='payments'?null:row()));
+ let captured:any;let writes=0;
+ db.rpc=async(name:string,args:any)=>{assert.equal(name,'record_verified_payment_capture');captured=args;return result(null);};
+ const gateway={fetchPayment:async()=>({captured:true,orderId:'order-1',currency:'INR',amountPaidRupees:125}),fetchOrder:async()=>({notes:{nexora_actor:actor,nexora_salon:salonId,nexora_reference:'advance-valid',nexora_start:'2026-10-10T04:30:00.000Z',nexora_services:createHash('sha256').update(serviceId).digest('hex')}})};
+ const integrations:any={gateway:()=>gateway,userDatabase:()=>({rpc:async()=>{writes++;return result(bookingId);}})};
+ const saved=await createNormalizedBooking(db,{headers:{authorization:'Bearer token'}},actor,body,'pay-valid',integrations);
+ assert.equal(saved.id,bookingId);assert.equal(writes,1);
+ assert.equal(captured.p_amount_paise,12500);assert.equal(captured.p_provider_payment_id,'pay-valid');
 });

@@ -51,9 +51,9 @@ export const PARTNER_PORTAL_UNAUTHORIZED_BODY = 'You do not have access to the G
 export const PARTNER_PORTAL_UNAUTHORIZED_HINT =
   'If you were invited as a Growth Partner, sign in with that account.';
 
-export const PARTNER_PORTAL_PENDING_TITLE = 'Application under review';
+export const PARTNER_PORTAL_PENDING_TITLE = 'Could not finish opening your dashboard';
 export const PARTNER_PORTAL_PENDING_BODY =
-  'Your Growth Partner application is with our team. You will get access here as soon as it is approved.';
+  'Please retry to complete your partner dashboard setup.';
 
 export const PARTNER_PORTAL_REJECTED_TITLE = 'Application not approved';
 export const PARTNER_PORTAL_REJECTED_BODY =
@@ -85,6 +85,16 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
  * plus the auth-event subscription that surfaces PASSWORD_RECOVERY.
  */
 export interface PartnerPortalAuthClient extends GrowthPartnerAuthClient {
+  /**
+   * Optional self-enrollment seam next to the injected `fetchPartnerRow` read.
+   *
+   * When a test client supplies it, the login page's direct-enrollment step
+   * runs through it; when a client is injected WITHOUT it, enrollment is
+   * skipped rather than silently issuing a live RPC the test did not ask for.
+   * With no injected client the real session-scoped RPC
+   * (`ensure_my_growth_partner`) runs.
+   */
+  ensurePartnerRow?: () => Promise<unknown>;
   auth: GrowthPartnerAuthClient['auth'] & {
     resetPasswordForEmail?: (
       email: string,
@@ -174,7 +184,7 @@ export type PartnerPortalLoginState =
   | 'mock-mode'
   | 'signed-out'
   | 'unauthorized'
-  | 'pending-review'
+  | 'pending'
   | 'rejected'
   | 'inactive'
   | 'session-expired'
@@ -209,7 +219,7 @@ export function resolvePartnerPortalLogin(input: {
   if (!input.userId) return 'signed-out';
   if (input.loadError) return isSessionExpiredError(input.loadError) ? 'session-expired' : 'error';
   if (!input.partnerRow) {
-    if (input.applicationStatus === 'pending') return 'pending-review';
+    if (input.applicationStatus === 'pending') return 'pending';
     if (input.applicationStatus === 'rejected') return 'rejected';
     return 'unauthorized';
   }

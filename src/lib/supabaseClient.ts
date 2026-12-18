@@ -6,17 +6,18 @@ import { createRememberAwareAuthStorage } from './authRememberStorage.js';
 // The browser build only ever gets the *anon* key; the service-role key is
 // read exclusively in the Node server/Edge Functions and is NEVER bundled.
 // ---------------------------------------------------------------------------
-const getEnvVar = (key: string, viteKey?: string): string => {
-  if (typeof process !== 'undefined' && process.env && process.env[key]) {
-    return process.env[key] || '';
-  }
-  if (viteKey && typeof process !== 'undefined' && process.env && process.env[viteKey]) {
-    return process.env[viteKey] || '';
+const getEnvVar = (...keys: string[]): string => {
+  if (typeof process !== 'undefined' && process.env) {
+    for (const k of keys) {
+      if (process.env[k]) return process.env[k]!;
+    }
   }
   try {
     const metaEnv = (import.meta as any)?.env;
     if (metaEnv) {
-      return (viteKey && metaEnv[viteKey]) || metaEnv[key] || '';
+      for (const k of keys) {
+        if (metaEnv[k]) return metaEnv[k];
+      }
     }
   } catch {
     // ignore
@@ -42,19 +43,41 @@ const isPlaceholder = (value: string): boolean =>
  * hosted preview `127.0.0.1` would be the user's own machine — while Node talks
  * to itself. Ignored whenever a real SUPABASE_URL is configured.
  */
-// Static `import.meta.env.VITE_*` access on purpose: Vite inlines that exact
-// expression at build time, whereas the dynamic lookup inside getEnvVar cannot
-// be inlined into the browser bundle.
+// Static `import.meta.env.*` access on purpose: Vite inlines that exact
+// expression at build time, whereas dynamic lookup cannot be inlined into
+// the browser bundle.
 let viteLocalSupabaseFlag: string | undefined;
+let staticViteSupabaseUrl: string | undefined;
+let staticViteSupabaseAnonKey: string | undefined;
 try {
   viteLocalSupabaseFlag = import.meta.env.VITE_LOCAL_SUPABASE;
 } catch {
   viteLocalSupabaseFlag = undefined;
 }
+try {
+  staticViteSupabaseUrl =
+    import.meta.env.VITE_SUPABASE_URL ||
+    (import.meta.env as any)?.NEXT_PUBLIC_SUPABASE_URL;
+} catch {
+  staticViteSupabaseUrl = undefined;
+}
+try {
+  staticViteSupabaseAnonKey =
+    import.meta.env.VITE_SUPABASE_ANON_KEY ||
+    (import.meta.env as any)?.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+} catch {
+  staticViteSupabaseAnonKey = undefined;
+}
 
 const LOCAL_SUPABASE_GATEWAY =
   getEnvVar('LOCAL_SUPABASE', 'VITE_LOCAL_SUPABASE') === 'true' ||
   viteLocalSupabaseFlag === 'true';
+
+// Browser bundles must use the public Vite values embedded at build time.
+// Serverless functions must prefer their runtime environment: Vercel can inject
+// fresh SUPABASE_URL values without rebuilding the client bundle, and a stale
+// baked VITE_SUPABASE_URL must never shadow the server's current project URL.
+const isBrowser = typeof window !== 'undefined' && typeof process === 'undefined';
 
 const localGatewayOrigin = (): string =>
   typeof window !== 'undefined'
@@ -62,13 +85,38 @@ const localGatewayOrigin = (): string =>
     : `http://127.0.0.1:${(typeof process !== 'undefined' && process.env.PORT) || 3000}`;
 
 export const SUPABASE_URL: string =
-  clean(getEnvVar('SUPABASE_URL', 'VITE_SUPABASE_URL')) ||
+  clean(
+    isBrowser
+      ? staticViteSupabaseUrl ||
+          getEnvVar('VITE_SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_URL', 'SUPABASE_URL')
+      : getEnvVar('SUPABASE_URL', 'VITE_SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_URL') ||
+          staticViteSupabaseUrl ||
+          ''
+  ) ||
   (LOCAL_SUPABASE_GATEWAY ? localGatewayOrigin() : '');
 // Accept the common aliases a deployment may have used for the public key.
 export const SUPABASE_ANON_KEY: string = clean(
-  getEnvVar('SUPABASE_ANON_KEY', 'VITE_SUPABASE_ANON_KEY') ||
-    getEnvVar('SUPABASE_KEY', 'VITE_SUPABASE_KEY') ||
-    getEnvVar('SUPABASE_PUBLISHABLE_KEY', 'VITE_SUPABASE_PUBLISHABLE_KEY')
+  isBrowser
+    ? staticViteSupabaseAnonKey ||
+        getEnvVar(
+          'VITE_SUPABASE_ANON_KEY',
+          'NEXT_PUBLIC_SUPABASE_ANON_KEY',
+          'VITE_SUPABASE_PUBLISHABLE_KEY',
+          'SUPABASE_ANON_KEY',
+          'SUPABASE_KEY',
+          'SUPABASE_PUBLISHABLE_KEY'
+        )
+    : getEnvVar(
+        'SUPABASE_ANON_KEY',
+        'SUPABASE_PUBLISHABLE_KEY',
+        'SUPABASE_KEY',
+        'VITE_SUPABASE_ANON_KEY',
+        'NEXT_PUBLIC_SUPABASE_ANON_KEY',
+        'VITE_SUPABASE_KEY',
+        'VITE_SUPABASE_PUBLISHABLE_KEY'
+      ) ||
+        staticViteSupabaseAnonKey ||
+        ''
 );
 export const SUPABASE_SERVICE_ROLE_KEY: string = clean(
   getEnvVar('SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_SERVICE_KEY')
@@ -76,8 +124,6 @@ export const SUPABASE_SERVICE_ROLE_KEY: string = clean(
 
 const PLACEHOLDER_URL = 'https://placeholder-project.supabase.co';
 const PLACEHOLDER_KEY = 'placeholder-key';
-
-const isBrowser = typeof window !== 'undefined' && typeof process === 'undefined';
 
 const hasUrl = !!SUPABASE_URL && !isPlaceholder(SUPABASE_URL);
 const hasAnonKey = !!SUPABASE_ANON_KEY && !isPlaceholder(SUPABASE_ANON_KEY);
@@ -215,6 +261,17 @@ function createClientSafely(url: string, key: string, options: Record<string, an
   }
 }
 
+type SupabaseSingletons = {
+  publicClient?: SupabaseClient;
+  publicSignature?: string;
+  adminClient?: SupabaseClient;
+  adminSignature?: string;
+};
+
+const singletonKey = Symbol.for('nexora.supabase.clients');
+const singletonHost = globalThis as typeof globalThis & { [singletonKey]?: SupabaseSingletons };
+const singletons = singletonHost[singletonKey] ?? (singletonHost[singletonKey] = {});
+
 // Public (anon) client — used by the browser for auth + owner-scoped queries.
 // RLS policies scoped to auth.uid() protect the data.
 //
@@ -224,17 +281,41 @@ function createClientSafely(url: string, key: string, options: Record<string, an
 // login flow marks the session lifetime and the same storage keeps the session
 // in sessionStorage instead. Node/SSR keep the supabase-js default storage.
 const browserAuthStorage = createRememberAwareAuthStorage();
-export const supabase: SupabaseClient = createClientSafely(
-  isRealSupabase ? SUPABASE_URL : PLACEHOLDER_URL,
-  isRealSupabase ? resolvedDefaultKey : PLACEHOLDER_KEY,
-  {
+const publicUrl = isRealSupabase ? SUPABASE_URL : PLACEHOLDER_URL;
+const publicKey = isRealSupabase ? resolvedDefaultKey : PLACEHOLDER_KEY;
+const publicSignature = `${publicUrl}|${publicKey}`;
+if (!singletons.publicClient || singletons.publicSignature !== publicSignature) {
+  singletons.publicClient = createClientSafely(publicUrl, publicKey, {
     auth: {
+      storageKey: `nexora-${safeHost(publicUrl) ?? 'offline'}-auth`,
       persistSession: true,
       autoRefreshToken: true,
       ...(browserAuthStorage ? { storage: browserAuthStorage } : {}),
     },
+  });
+  singletons.publicSignature = publicSignature;
+}
+export const supabase: SupabaseClient = singletons.publicClient!;
+
+/**
+ * Force refresh PostgREST schema cache or execute a lightweight query
+ * to ensure newly added columns (like 'dob') are acknowledged immediately.
+ */
+export async function refreshSchemaCache(): Promise<void> {
+  try {
+    if (isMockSupabase) return;
+    await supabase.from('profiles').select('id').limit(1).maybeSingle();
+  } catch (err) {
+    console.warn('[Supabase] Schema cache refresh hint note:', err);
   }
-);
+}
+
+// Trigger initial background schema cache probe
+if (typeof window !== 'undefined') {
+  setTimeout(() => {
+    void refreshSchemaCache();
+  }, 500);
+}
 
 // Server-side admin (service role) client — bypasses RLS. Only created in the
 // Node server, never in the browser bundle, so the secret never ships to the
@@ -242,10 +323,14 @@ export const supabase: SupabaseClient = createClientSafely(
 export function getSupabaseAdmin(): SupabaseClient | null {
   if (typeof process === 'undefined') return null; // browser
   if (!hasUrl || !hasServiceKey) return null;
+  const signature = `${SUPABASE_URL}|${SUPABASE_SERVICE_ROLE_KEY}`;
+  if (singletons.adminClient && singletons.adminSignature === signature) return singletons.adminClient;
   try {
-    return createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
-      auth: { autoRefreshToken: false, persistSession: false },
+    singletons.adminClient = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+      auth: { storageKey: 'nexora-server-admin', autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
     });
+    singletons.adminSignature = signature;
+    return singletons.adminClient;
   } catch (err: any) {
     supabaseConfig.clientError = err?.message || String(err);
     console.error('[Supabase] Admin client creation failed:', supabaseConfig.clientError);

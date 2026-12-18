@@ -30,7 +30,7 @@ import {
   isGrowthReferralCodeFormat,
 } from '../src/lib/growthPartner';
 import { normalizeReferralCode, isReferralCode } from '../src/lib/customer/schema';
-import { partnerReferralShareLink } from '../src/lib/partnerReferralLink';
+import { DEFAULT_PUBLIC_ONBOARDING_ORIGIN, partnerReferralShareLink, publicOnboardingOrigin } from '../src/lib/partnerReferralLink';
 import {
   referralCodeFromQuery,
   REFERRAL_QUERY_PARAMS,
@@ -381,20 +381,29 @@ test('the customer referral code has its own format and its own normalizer', () 
 test('a generated share link carries the canonical code form', () => {
   assert.equal(
     partnerReferralShareLink('ALPHA01', 'https://app.example'),
-    'https://app.example/signup?ref=ALPHA01'
+    'https://app.example/onboarding/signup?ref=ALPHA01'
   );
   assert.equal(
     partnerReferralShareLink('  alpha01  ', 'https://app.example'),
-    'https://app.example/signup?ref=ALPHA01',
+    'https://app.example/onboarding/signup?ref=ALPHA01',
     'a lowercase code is emitted in canonical form, so the recipient sees what will be stored'
   );
   assert.equal(
     partnerReferralShareLink('NEXORA-abc123', 'https://app.example'),
-    'https://app.example/signup?ref=NEXORA-ABC123'
+    'https://app.example/onboarding/signup?ref=NEXORA-ABC123'
   );
   assert.equal(partnerReferralShareLink('', 'https://app.example'), '', 'no code, no link');
   assert.equal(partnerReferralShareLink('   ', 'https://app.example'), '', 'a blank code is not a code');
   assert.equal(partnerReferralShareLink('ALPHA01', ''), '', 'no origin, no link');
+});
+
+test('AI Studio preview hosts never leak into public referral links', () => {
+  const preview = 'https://ais-dev-wjwddzam65uesfat5wh54a-616909335986.asia-southeast1.run.app';
+  assert.equal(publicOnboardingOrigin(preview), DEFAULT_PUBLIC_ONBOARDING_ORIGIN);
+  assert.equal(
+    partnerReferralShareLink('NEXORA-3E038732', preview),
+    `${DEFAULT_PUBLIC_ONBOARDING_ORIGIN}/onboarding/signup?ref=NEXORA-3E038732`
+  );
 });
 
 
@@ -402,13 +411,14 @@ test('a generated share link carries the canonical code form', () => {
 // 4.1 — every way a code can arrive in a URL funnels through one reader.
 // ---------------------------------------------------------------------------
 
-test('the query reader accepts ref and referral, and nothing else', () => {
-  assert.deepEqual([...REFERRAL_QUERY_PARAMS], ['ref', 'referral'], 'the two accepted names, ref first');
+test('the query reader accepts ref, referral and code aliases', () => {
+  assert.deepEqual([...REFERRAL_QUERY_PARAMS], ['ref', 'referral', 'code'], 'aliases stay ordered and explicit');
   assert.equal(referralCodeFromQuery('?ref=ALPHA01'), 'ALPHA01', '?ref= (what a share link emits)');
   assert.equal(referralCodeFromQuery('?referral=ALPHA01'), 'ALPHA01', '?referral= (typed by hand)');
   assert.equal(referralCodeFromQuery('?referral=%20alpha01%20'), 'alpha01', 'surrounding whitespace is trimmed');
+  assert.equal(referralCodeFromQuery('?code=ALPHA01'), 'ALPHA01', '?code= legacy alias');
   assert.equal(referralCodeFromQuery('?ref=ALPHA01&referral=OTHER1'), 'ALPHA01', 'ref wins when both are present');
-  assert.equal(referralCodeFromQuery('?code=ALPHA01&invite=ALPHA01&campaign=x'), '', 'no other parameter is read');
+  assert.equal(referralCodeFromQuery('?invite=ALPHA01&campaign=x'), '', 'unrecognized parameters are ignored');
   assert.equal(referralCodeFromQuery('?ref='), '', 'an empty value is not a code');
   assert.equal(referralCodeFromQuery('?ref=%20%20'), '', 'whitespace alone is not a code');
   assert.equal(referralCodeFromQuery(''), '', 'no query at all');

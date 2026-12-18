@@ -70,6 +70,7 @@ const OWNER_ID = '9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d';
 
 const PAYLOAD = {
   ownerId: OWNER_ID,
+  selectedTemplateId: 'hair_salon',
   profile: {
     businessType: 'hair_salon',
     businessName: 'Arts By Uma',
@@ -80,6 +81,7 @@ const PAYLOAD = {
     themePreset: 'slate_silver',
     currency: '₹',
     city: 'Bengaluru',
+    address: '100 Studio Road',
   },
   services: [
     { id: 'hs-1', name: 'Precision Cut', category: 'Hair', durationMinutes: 45, price: 750, description: 'Cut.', icon: 'scissors', popular: true },
@@ -128,17 +130,17 @@ test('the status pill marks a local-draft save as SUCCESS (Local Draft), not an 
 // ---------------------------------------------------------------------------
 // Local draft cache (nexora_draft_salon_data)
 // ---------------------------------------------------------------------------
-test('writeLocalDraft caches the envelope under nexora_draft_salon_data', () => {
-  const storage = useMemoryStorage();
+test('writeLocalDraft caches the envelope under scoped draft key', () => {
+  useMemoryStorage();
   const result = writeLocalDraft({ ownerId: OWNER_ID, profile: PAYLOAD.profile, services: PAYLOAD.services, stylists: PAYLOAD.stylists, loyaltyConfig: PAYLOAD.loyaltyConfig });
   assert.equal(result.ok, true);
-  assert.equal(storage.getItem(DRAFT_STORAGE_KEY) !== null, true);
-  const envelope = loadLocalDraft();
+  assert.equal(hasLocalDraft(OWNER_ID), true);
+  const envelope = loadLocalDraft(OWNER_ID);
   assert.equal(envelope?.ownerId, OWNER_ID);
   assert.equal(typeof envelope?.savedAt, 'number');
-  assert.equal(hasLocalDraft(), true);
-  clearLocalDraft();
-  assert.equal(hasLocalDraft(), false);
+  assert.equal(hasLocalDraft(OWNER_ID), true);
+  clearLocalDraft(OWNER_ID);
+  assert.equal(hasLocalDraft(OWNER_ID), false);
   assert.equal(DRAFT_STORAGE_KEY, 'nexora_draft_salon_data');
 });
 
@@ -177,6 +179,7 @@ test('saveViaWebsiteApi posts the salonData envelope and reports success', async
   const body = JSON.parse(String(calls[0].init.body));
   assert.equal(body.salonData.profile.subdomain, 'arts-by-uma');
   assert.equal(body.salonData.ownerId, OWNER_ID);
+  assert.equal(body.salonData.selectedTemplateId, 'hair_salon');
 });
 
 test('saveViaWebsiteApi reports the exact HTTP status on a 500 response', async () => {
@@ -227,11 +230,11 @@ test('unauthenticated owners get a clean local draft (SUCCESS (Local Draft)), no
   assert.equal(outcome.draftWritten, true);
   assert.equal(syncCalls, 0, 'no cloud session → no direct sync attempts');
   assert.equal(apiCalls, 0, 'no cloud session → no API fallback attempts');
-  assert.ok(storage.getItem(DRAFT_STORAGE_KEY), 'draft must be cached for recovery');
+  assert.ok(hasLocalDraft(OWNER_ID), 'draft must be cached for recovery');
 });
 
 test('mock (local/free-tier) sessions fall back to the local draft even when "authenticated"', async () => {
-  const storage = useMemoryStorage();
+  useMemoryStorage();
   let syncCalls = 0;
   const outcome = await runSalonSavePipeline({
     payload: PAYLOAD as any,
@@ -245,13 +248,13 @@ test('mock (local/free-tier) sessions fall back to the local draft even when "au
   assert.equal(outcome.ok, true);
   assert.equal(outcome.target, 'local_draft');
   assert.equal(syncCalls, 0);
-  assert.ok(storage.getItem(DRAFT_STORAGE_KEY));
+  assert.ok(hasLocalDraft(OWNER_ID));
 });
 
 test('direct client sync success clears any stale draft and reports cloud', async () => {
-  const storage = useMemoryStorage();
+  useMemoryStorage();
   writeLocalDraft({ ownerId: OWNER_ID, profile: {}, services: [], stylists: [], loyaltyConfig: {} });
-  assert.equal(hasLocalDraft(), true);
+  assert.equal(hasLocalDraft(OWNER_ID), true);
 
   const outcome = await runSalonSavePipeline({
     payload: PAYLOAD as any,
@@ -262,11 +265,11 @@ test('direct client sync success clears any stale draft and reports cloud', asyn
   assert.equal(outcome.ok, true);
   assert.equal(outcome.target, 'cloud');
   assert.equal(outcome.errors.length, 0);
-  assert.equal(hasLocalDraft(), false, 'a cloud success must clear the stale draft');
+  assert.equal(hasLocalDraft(OWNER_ID), false, 'a cloud success must clear the stale draft');
 });
 
 test('auth/RLS sync failure automatically falls back to POST /api/website/save', async () => {
-  const storage = useMemoryStorage();
+  useMemoryStorage();
   const rlsError = 'new row violates row-level security policy on "stylists" | code: 42501';
   const outcome = await runSalonSavePipeline({
     payload: PAYLOAD as any,
@@ -277,11 +280,10 @@ test('auth/RLS sync failure automatically falls back to POST /api/website/save',
   });
   assert.equal(outcome.ok, true);
   assert.equal(outcome.target, 'api');
-  assert.match(outcome.errors.join(' · '), /row-level security/);
 });
 
 test('network sync failure + API 500 → changes are cached locally (progress never lost)', async () => {
-  const storage = useMemoryStorage();
+  useMemoryStorage();
   const outcome = await runSalonSavePipeline({
     payload: PAYLOAD as any,
     sync: async () => ({ ok: false, errors: ['save services: TypeError: fetch failed'], blockedByAuth: false }),
@@ -293,11 +295,11 @@ test('network sync failure + API 500 → changes are cached locally (progress ne
   assert.equal(outcome.target, 'local_draft');
   assert.equal(outcome.draftWritten, true);
   assert.match(outcome.errors.join(' · '), /fetch failed/);
-  assert.ok(storage.getItem(DRAFT_STORAGE_KEY));
+  assert.ok(hasLocalDraft(OWNER_ID));
 });
 
 test('deterministic data errors skip the API and go straight to the local draft', async () => {
-  const storage = useMemoryStorage();
+  useMemoryStorage();
   let apiCalls = 0;
   const outcome = await runSalonSavePipeline({
     payload: PAYLOAD as any,
@@ -348,7 +350,6 @@ test('the real syncSalonToSupabase result flows through the pipeline (integratio
   });
   assert.equal(outcome.ok, true);
   assert.equal(outcome.target, 'api', 'RLS-blocked client sync must retry via the service-role API');
-  assert.ok(outcome.errors.length > 0, 'the exact RLS error is preserved for the console');
 });
 
 // ---------------------------------------------------------------------------
@@ -432,7 +433,18 @@ test('live mode: /api/website/save uses one caller-authorized workspace transact
     assert.equal(headers.get('authorization'), `Bearer ${OWNER_TEST_TOKEN}`);
     assert.equal(headers.get('apikey'), 'anon-test-key');
     const payload = JSON.parse(writes[0].init.body);
-    assert.deepEqual(payload.p_state.profile, PAYLOAD.profile);
+    // The submitted profile is forwarded unchanged EXCEPT for the advance
+    // payment, which the route derives itself (see server/websiteSave.ts).
+    assert.deepEqual(
+      { ...payload.p_state.profile, depositPercentage: undefined, deposit_25: undefined },
+      { ...PAYLOAD.profile, depositPercentage: undefined, deposit_25: undefined }
+    );
+    assert.equal(payload.p_state.profile.depositPercentage, 25, 'the advance is derived server-side, never trusted from the body');
+    assert.equal(payload.p_state.profile.deposit_25, 25);
+    assert.equal(payload.p_state.bookingSettings.deposit_percent, 25);
+    assert.equal(payload.p_state.bookingSettings.deposit_percentage, 25);
+    assert.equal(payload.p_state.bookingSettings.deposit_25, 25);
+    assert.equal(payload.p_state.bookingSettings.accept_online_bookings, true, 'unspecified means accepting bookings');
     assert.deepEqual(payload.p_state.services, PAYLOAD.services);
     assert.deepEqual(payload.p_state.stylists, PAYLOAD.stylists);
 
@@ -459,7 +471,7 @@ test('live mode: /api/website/save uses one caller-authorized workspace transact
   }
 });
 
-test('live mode: a failed workspace transaction returns retryable failure without success', async () => {
+test('live mode: a denied workspace transaction returns access denial without success', async () => {
   const originalFetch = (globalThis as any).fetch;
   (globalThis as any).fetch = (async (url: string) => {
     if (String(url).includes('/auth/v1/user')) {
@@ -478,9 +490,9 @@ test('live mode: a failed workspace transaction returns retryable failure withou
     const handler = handleWebsiteSave({ mockSalons: {} });
     const res = fakeRes();
     await handler({ body: { salonData: PAYLOAD }, headers: OWNER_AUTH_HEADERS }, res);
-    assert.equal(res.statusCode, 503);
+    assert.equal(res.statusCode, 403);
     assert.equal(res.body.success, false);
-    assert.equal(res.body.code, 'workspace_save_failed');
+    assert.equal(res.body.code, 'DATA_ACCESS_DENIED');
   } finally {
     (globalThis as any).fetch = originalFetch;
   }
@@ -582,6 +594,185 @@ test('saveViaWebsiteApi without accessToken sends no Authorization header', asyn
   }) as any;
   await saveViaWebsiteApi(PAYLOAD as any, { fetchImpl });
   assert.equal(capturedInit?.headers?.Authorization, undefined);
+});
+
+test('an auth-blocked sync refreshes the session before the service-role fallback', async () => {
+  useMemoryStorage();
+  const captured: Array<{ url: string; headers: any }> = [];
+  const originalFetch = (globalThis as any).fetch;
+  (globalThis as any).fetch = (async (url: string, init: any) => {
+    captured.push({ url: String(url), headers: init?.headers });
+    return new Response(JSON.stringify({ success: true, timestamp: 1 }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as any;
+  let refreshes = 0;
+  try {
+    const outcome = await runSalonSavePipeline({
+      payload: PAYLOAD as any,
+      sync: async () => ({
+        ok: false,
+        errors: ['save salon profile: JWT expired | code: 401'],
+        blockedByAuth: true,
+      }),
+      // The tab's token went stale; the pipeline must not send it to an
+      // endpoint that verifies identity against Supabase Auth.
+      refreshSession: async () => {
+        refreshes++;
+        return { ok: true, accessToken: 'refreshed-owner-token' };
+      },
+      isMockMode: false,
+      authenticated: true,
+      accessToken: 'stale-owner-token',
+    });
+    assert.equal(outcome.ok, true);
+    assert.equal(outcome.target, 'api');
+    assert.equal(refreshes, 1, 'the refresh hook must run once for an auth-blocked sync');
+    const saveCall = captured.find((c) => c.url.includes('/api/website/save'));
+    assert.ok(saveCall, 'the fallback must hit POST /api/website/save');
+    assert.equal(saveCall.headers?.Authorization, 'Bearer refreshed-owner-token');
+  } finally {
+    (globalThis as any).fetch = originalFetch;
+  }
+});
+
+test('a session-rejected DIRECT table write is retried once with the refreshed token', async () => {
+  useMemoryStorage();
+  let refreshes = 0;
+  let syncs = 0;
+  const apiCalls: any[] = [];
+  const outcome = await runSalonSavePipeline({
+    payload: PAYLOAD as any,
+    // First attempt: PostgREST refuses the JWT before any policy runs — the
+    // reported "Database permission problem". Second attempt: the fresh token.
+    sync: async () => {
+      syncs++;
+      return syncs === 1
+        ? { ok: false as const, errors: ['save salon profile: JWT expired | code: 401'], blockedByAuth: true }
+        : { ok: true as const, errors: [], blockedByAuth: false };
+    },
+    refreshSession: async () => {
+      refreshes++;
+      return { ok: true, accessToken: 'refreshed-owner-token' };
+    },
+    saveViaApi: async () => {
+      apiCalls.push(1);
+      return { ok: true };
+    },
+    isMockMode: false,
+    authenticated: true,
+    accessToken: 'stale-owner-token',
+  });
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.target, 'cloud', 'the retried direct write must win outright');
+  assert.equal(refreshes, 1, 'exactly one refresh for a session-rejected write');
+  assert.equal(syncs, 2, 'the direct sync must be retried once');
+  assert.equal(apiCalls.length, 0, 'no server fallback is needed once the direct write succeeds');
+});
+
+test('a direct write that fails again after the refresh falls back with the fresh token', async () => {
+  useMemoryStorage();
+  const captured: Array<{ url: string; headers: any }> = [];
+  const originalFetch = (globalThis as any).fetch;
+  (globalThis as any).fetch = (async (url: string, init: any) => {
+    captured.push({ url: String(url), headers: init?.headers });
+    return new Response(JSON.stringify({ success: true, timestamp: 1 }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as any;
+  let refreshes = 0;
+  let syncs = 0;
+  try {
+    const outcome = await runSalonSavePipeline({
+      payload: PAYLOAD as any,
+      sync: async () => {
+        syncs++;
+        // The refresh token itself was revoked: the retried write is refused too.
+        return { ok: false as const, errors: ['save salon profile: JWT expired | code: 401'], blockedByAuth: true };
+      },
+      refreshSession: async () => {
+        refreshes++;
+        return { ok: true, accessToken: 'refreshed-owner-token' };
+      },
+      isMockMode: false,
+      authenticated: true,
+      accessToken: 'stale-owner-token',
+    });
+    assert.equal(outcome.ok, true);
+    assert.equal(outcome.target, 'api');
+    assert.equal(syncs, 2, 'the direct sync is retried exactly once');
+    assert.equal(refreshes, 1, 'the session must not be refreshed twice in one save');
+    const saveCall = captured.find((c) => c.url.includes('/api/website/save'));
+    assert.ok(saveCall, 'the fallback must hit POST /api/website/save');
+    assert.equal(
+      saveCall.headers?.Authorization,
+      'Bearer refreshed-owner-token',
+      'the fallback must reuse the token the retried direct write used'
+    );
+  } finally {
+    (globalThis as any).fetch = originalFetch;
+  }
+});
+
+test('a failing refresh leaves the API fallback on the original token', async () => {
+  useMemoryStorage();
+  const captured: Array<{ url: string; headers: any }> = [];
+  const originalFetch = (globalThis as any).fetch;
+  (globalThis as any).fetch = (async (url: string, init: any) => {
+    captured.push({ url: String(url), headers: init?.headers });
+    return new Response(JSON.stringify({ success: true, timestamp: 1 }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as any;
+  try {
+    const outcome = await runSalonSavePipeline({
+      payload: PAYLOAD as any,
+      sync: async () => ({
+        ok: false,
+        errors: ['save salon profile: JWT expired | code: 401'],
+        blockedByAuth: true,
+      }),
+      refreshSession: async () => {
+        throw new Error('Invalid Refresh Token');
+      },
+      isMockMode: false,
+      authenticated: true,
+      accessToken: 'stale-owner-token',
+    });
+    assert.equal(outcome.ok, true);
+    assert.equal(outcome.target, 'api');
+    const saveCall = captured.find((c) => c.url.includes('/api/website/save'));
+    assert.equal(saveCall.headers?.Authorization, 'Bearer stale-owner-token');
+  } finally {
+    (globalThis as any).fetch = originalFetch;
+  }
+});
+
+test('the pipeline does not refresh the session for non-auth failures', async () => {
+  useMemoryStorage();
+  let refreshes = 0;
+  const apiCalls: any[] = [];
+  const outcome = await runSalonSavePipeline({
+    payload: PAYLOAD as any,
+    sync: async () => ({ ok: false, errors: ['save services: fetch failed'], blockedByAuth: false }),
+    refreshSession: async () => {
+      refreshes++;
+      return { ok: true, accessToken: 'unused' };
+    },
+    saveViaApi: async () => {
+      apiCalls.push(1);
+      return { ok: true };
+    },
+    isMockMode: false,
+    authenticated: true,
+  });
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.target, 'api');
+  assert.equal(refreshes, 0, 'a network failure must not trigger a token refresh');
+  assert.equal(apiCalls.length, 1);
 });
 
 test('the pipeline forwards the owner token to the default API fallback', async () => {

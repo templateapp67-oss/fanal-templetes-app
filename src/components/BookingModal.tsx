@@ -1,3 +1,4 @@
+import { BookingPriceBreakdown } from './BookingPriceBreakdown';
 import { useCustomerAvailability } from '../lib/useCustomerAvailability';
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -11,7 +12,6 @@ import {
   Phone,
   Mail,
   MessageSquare,
-  ShieldCheck,
   CheckCircle2,
   Check,
   ArrowRight,
@@ -28,6 +28,7 @@ import {
   Minus
 } from 'lucide-react';
 import { SalonProfile, SalonService, Stylist, Appointment } from '../types';
+import type { SalonLoyaltySnapshot } from '../lib/useSalonData';
 import { payAdvanceWithRazorpay, type PaymentGatewayMode, type RazorpayOutcome } from '../lib/razorpayCheckout';
 import {
   buildBookingDraft,
@@ -48,6 +49,8 @@ import {
   buildWhatsappConfirmationMessage,
   formatSalonAddress,
   resolveConfirmationStatus,
+  sanitizeIndianPhone,
+  salonBookingDate,
 } from '../lib/bookingConfirmation';
 
 export interface BookingModalProps {
@@ -89,9 +92,11 @@ export interface BookingModalProps {
    * duplicate "Book Another Service".
    */
   fromHistory?: boolean;
+  /** Public loyalty summary for this signed-in customer at this salon. */
+  loyalty?: SalonLoyaltySnapshot | null;
 }
 
-type BookingStep = 'service' | 'upgrades' | 'datetime' | 'guest' | 'otp' | 'payment' | 'confirmed';
+type BookingStep = 'service' | 'upgrades' | 'datetime' | 'guest' | 'payment' | 'confirmed';
 
 const ANY_SPECIALIST: Stylist = {
   id: 'any_available',
@@ -128,6 +133,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
   user,
   onRequireAuth,
   fromHistory = false,
+  loyalty = null,
 }) => {
   // Safe resolved values.
   //
@@ -156,11 +162,12 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     });
   } : () => {});
 
-  // Navigation Steps: 'service' -> 'datetime' -> 'guest' -> 'otp' -> 'payment' -> 'confirmed'
+  // Navigation Steps: service -> upgrades -> datetime -> guest -> payment -> confirmed
   const [currentStep, setCurrentStep] = useState<BookingStep>('service');
 
   // Step 1: Branch, Service & Specialist
   const [selectedBranch, setSelectedBranch] = useState<string>('main');
+  const [selectedCategory, setSelectedCategory] = useState<string>('All');
   // MULTI-SERVICE selection: customers can tick several treatments (e.g.
   // haircut + balayage + nails) and every later step — totals, draft, payment
   // and confirmation — works from the whole array. Order = click order; the
@@ -170,13 +177,85 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     const initial = initialService || (services && services[0]);
     return initial ? [initial] : [];
   });
-  const [selectedUpgrades, setSelectedUpgrades] = useState<SalonService[]>([]);
+  const [selectedAddons, setSelectedAddons] = useState<SalonService[]>([]);
+  // Backward compatibility alias across modal steps and draft contracts
+  const selectedUpgrades = selectedAddons;
+  const setSelectedUpgrades = setSelectedAddons;
   const [selectedStylist, setSelectedStylist] = useState<Stylist>(
     initialStylist || (stylists && stylists[0]) || ANY_SPECIALIST
   );
 
+  // Dynamic category extraction and filtering for the service catalog
+  const serviceCategories = React.useMemo(() => {
+    const set = new Set<string>();
+    (services || []).forEach((s) => {
+      if (s.category && s.category.trim()) {
+        set.add(s.category.trim());
+      }
+    });
+    return ['All', ...Array.from(set)];
+  }, [services]);
+
+  const filteredServices = React.useMemo(() => {
+    if (selectedCategory === 'All') return services || [];
+    return (services || []).filter((s) => s.category === selectedCategory);
+  }, [services, selectedCategory]);
+
+  // Lock background page scroll while the booking flow is open (mobile app
+  // behaviour), restoring the previous value on close/unmount.
+  useEffect(() => {
+    if (!isOpen || typeof document === 'undefined') return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previous;
+    };
+  }, [isOpen]);
+
+  // Keep track of the active primary service to automatically prune unlinked add-ons/upgrades
+  const prevPrimaryIdRef = useRef<string | null>(initialService?.id || (services && services[0]?.id) || null);
+  useEffect(() => {
+    const currentPrimaryId = selectedServices[0]?.id || null;
+    if (prevPrimaryIdRef.current !== currentPrimaryId) {
+      if (!currentPrimaryId) {
+        // Deselected all services: reset all add-ons/upgrades immediately
+        setSelectedAddons([]);
+      } else {
+        // Primary service changed: prune any add-on not explicitly linked to the current primary service
+        setSelectedAddons((prev) =>
+          prev.filter((u) => u.parentServiceId === currentPrimaryId || u.serviceId === currentPrimaryId)
+        );
+      }
+      prevPrimaryIdRef.current = currentPrimaryId;
+    }
+  }, [selectedServices]);
+
+  /**
+   * Reset helper: clears all service selections and add-ons/upgrades.
+   */
+  const clearAllSelections = () => {
+    setSelectedServices([]);
+    setSelectedAddons([]);
+    setBookingTime('');
+    setSlotStaffId('');
+  };
+
+  const handleClearAll = () => {
+    clearAllSelections();
+  };
+
+  /**
+   * Main category switch handler.
+   */
+  const handleCategorySwitch = (category: string, resetSelections: boolean = false) => {
+    setSelectedCategory(category);
+    if (resetSelections) {
+      clearAllSelections();
+    }
+  };
+
   // Step 2: Date & Time Slot
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = salonBookingDate();
   const [bookingDate, setBookingDate] = useState<string>(todayStr);
   const [bookingTime, setBookingTime] = useState<string>('');
   const availability = useCustomerAvailability(isOpen && ['datetime','guest','payment'].includes(currentStep),profile.subdomain,[...selectedServices,...selectedUpgrades].map(s=>s.id).sort().join(','),selectedStylist.id,bookingDate);
@@ -202,18 +281,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
   const [homeServicePinCode, setHomeServicePinCode] = useState<string>('');
   const [distanceInfo, setDistanceInfo] = useState<{distance: number, ok: boolean, message: string} | null>(null);
 
-  // Step 4: Mock OTP (Static Code: '1234')
-  const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '']);
-  const [otpError, setOtpError] = useState<string>('');
   const [submitError, setSubmitError] = useState<string>('');
-  const [resendTimer, setResendTimer] = useState<number>(30);
-  const [otpResentNotice, setOtpResentNotice] = useState<boolean>(false);
-  const otpInputRefs = [
-    useRef<HTMLInputElement>(null),
-    useRef<HTMLInputElement>(null),
-    useRef<HTMLInputElement>(null),
-    useRef<HTMLInputElement>(null)
-  ];
 
   // Step 5: Payment Method
   // The payment step renders the "Pay Advance Token (25%)" card as already
@@ -221,7 +289,6 @@ export const BookingModal: React.FC<BookingModalProps> = ({
   // 'pay_at_salon', which silently sent advance_paid_amount: 0 (and skipped
   // the gateway) even though the customer saw the advance card ticked.
   const [paymentMethod, setPaymentMethod] = useState<'pay_at_salon' | 'pay_advance_token'>('pay_advance_token');
-  const [isWhatsappVerified, setIsWhatsappVerified] = useState<boolean>(false);
 
   // Step 6: Confirmation State
   const [bookingRef, setBookingRef] = useState<string>('');
@@ -300,18 +367,26 @@ export const BookingModal: React.FC<BookingModalProps> = ({
   // the effect does not refire (isOpen unchanged, same target id), so choices
   // made inside the flow — and while navigating steps — are never clobbered.
   const targetServiceId = initialService?.id ?? null;
+  const catalogSeededRef = useRef<boolean>(false);
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      catalogSeededRef.current = false;
+      return;
+    }
     const target = initialService || (services && services[0]) || null;
     setSelectedServices(target ? [target] : []);
     setSelectedUpgrades([]);
+    if (target) {
+      catalogSeededRef.current = true;
+    }
   }, [isOpen, targetServiceId]);
 
-  // Catalog loaded after the modal opened (first load): seed the default pick.
+  // Catalog loaded after the modal opened (first load): seed the default pick once.
   useEffect(() => {
-    if (!isOpen || selectedServices.length > 0 || services.length === 0) return;
+    if (!isOpen || catalogSeededRef.current || services.length === 0) return;
+    catalogSeededRef.current = true;
     setSelectedServices([services[0]]);
-  }, [isOpen, services, selectedServices.length]);
+  }, [isOpen, services]);
 
   // Offer to resume a draft whose payment was interrupted (same salon only,
   // unpaid, less than 30 minutes old). Checked once per open.
@@ -328,29 +403,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     if (found && found.payment.attempts > 0) setResumableDraft(found);
   }, [isOpen, profile.ownerId, profile.subdomain, profile.businessName]);
 
-  // Resend OTP countdown (30s)
-  useEffect(() => {
-    if (currentStep !== 'otp') return;
-    if (resendTimer <= 0) return;
-    const timer = setInterval(() => {
-      setResendTimer((prev) => Math.max(0, prev - 1));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [currentStep, resendTimer]);
-
   if (!isOpen) return null;
-
-  // Format seconds to mm:ss
-  const formatTimer = (secs: number) => {
-    const mins = Math.floor(secs / 60);
-    const remainder = secs % 60;
-    return `${String(mins).padStart(2, '0')}:${String(remainder).padStart(2, '0')}`;
-  };
-
-  // Clean and validate Indian 10-digit mobile number
-  const sanitizeIndianPhone = (raw: string) => {
-    return raw.replace(/\D/g, '').replace(/^(91|0)/, '');
-  };
 
   const validatePhone = (num: string): boolean => {
     const clean = sanitizeIndianPhone(num);
@@ -362,8 +415,8 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     return false;
   };
 
-  // Handle Proceed from Guest Info to OTP Step
-  const handleProceedToOtp = (e: React.FormEvent) => {
+  // Validate guest details before the payment summary
+  const handleProceedToPayment = (e: React.FormEvent) => {
     e.preventDefault();
     if (!guestName.trim()) {
       return;
@@ -388,114 +441,54 @@ export const BookingModal: React.FC<BookingModalProps> = ({
       }
     }
 
-    // Reset OTP inputs and go to OTP step
-    setOtpDigits(['', '', '', '']);
-    setOtpError('');
-    setResendTimer(30);
-    setIsWhatsappVerified(false);
     setCurrentStep('payment');
-
-    // Focus first OTP digit
-    setTimeout(() => {
-      otpInputRefs[0].current?.focus();
-    }, 150);
-  };
-
-  // Handle individual OTP digit change
-  const handleOtpChange = (index: number, val: string) => {
-    const char = val.slice(-1);
-    if (char && !/^\d$/.test(char)) return; // Only allow digits
-
-    const nextDigits = [...otpDigits];
-    nextDigits[index] = char;
-    setOtpDigits(nextDigits);
-    setOtpError('');
-
-    // Move to next box if filled
-    if (char && index < 3) {
-      otpInputRefs[index + 1].current?.focus();
-    }
-  };
-
-  // Handle backspace navigation in OTP
-  const handleOtpKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Backspace' && !otpDigits[index] && index > 0) {
-      otpInputRefs[index - 1].current?.focus();
-    }
-  };
-
-  // Support pasting OTP code
-  const handleOtpPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
-    e.preventDefault();
-    const pasted = e.clipboardData.getData('text').trim();
-    if (/^\d{4}$/.test(pasted)) {
-      const digits = pasted.split('');
-      setOtpDigits(digits);
-      setOtpError('');
-      otpInputRefs[3].current?.focus();
-    }
-  };
-
-  // Autofill mock code 1234 helper
-  const handleAutofillMockOtp = () => {
-    setOtpDigits(['1', '2', '3', '4']);
-    setOtpError('');
-    otpInputRefs[3].current?.focus();
-  };
-
-  // Resend OTP trigger
-  const handleResendOtp = () => {
-    setResendTimer(30);
-    setOtpDigits(['', '', '', '']);
-    setOtpError('');
-    setOtpResentNotice(true);
-    setTimeout(() => setOtpResentNotice(false), 3000);
-    otpInputRefs[0].current?.focus();
-  };
-
-  // Verify OTP submission
-  const handleVerifyOtp = () => {
-    const enteredCode = otpDigits.join('');
-    if (enteredCode.length < 4) {
-      setOtpError('Please enter the complete 4-digit code.');
-      return;
-    }
-
-    // Static Mock OTP Verification: code must match '1234'
-    if (enteredCode === '1234') {
-      setIsWhatsappVerified(true);
-      setOtpError('');
-      setCurrentStep('payment');
-    } else {
-      setOtpError('Invalid OTP code. Please enter 1234 to verify.');
-    }
   };
 
   // Calculate advance token amount (25%). The same helper runs on the server
   // when the order is created, so the ₹ on the button and the paise in the
   // Razorpay order can never disagree (src/lib/advanceDeposit.ts).
   const homeServiceCharge = bookingType === 'home' ? (profile.homeService?.baseCharge || 0) : 0;
-  // Combined totals over EVERY chosen service (+ optional add-ons + home visit
-  // fee). These drive the live summary bar, the deposit maths, the payment
-  // step and the confirmation — always the sum of what the customer picked.
-  const servicesTotalPrice = selectedServices.reduce((sum, service) => sum + service.price, 0);
-  const servicesTotalMinutes = selectedServices.reduce((sum, service) => sum + (service.durationMinutes || 0), 0);
-  const upgradesPrice = selectedUpgrades.reduce((sum, upgrade) => sum + upgrade.price, 0);
-  const upgradesTotalMinutes = selectedUpgrades.reduce((sum, upgrade) => sum + (upgrade.durationMinutes || 0), 0);
-  const totalAmount = servicesTotalPrice + upgradesPrice + homeServiceCharge;
-  const totalDurationMinutes = servicesTotalMinutes + upgradesTotalMinutes;
-  const depositPercent = DEFAULT_DEPOSIT_PERCENT;
+
   // First-picked treatment — drives the single-service columns the database
   // still stores and the add-on suggestions shown on step 2.
   const primarySelectedService: SalonService | null = selectedServices[0] || null;
+
+  // Active add-ons: strictly requires an active primary service and drops any
+  // add-on not linked to an active selected service.
+  const activeAddons = selectedServices.length > 0
+    ? selectedAddons.filter((u) => {
+        const linkedId = u.parentServiceId || u.serviceId;
+        if (linkedId) {
+          return selectedServices.some((s) => s.id === linkedId);
+        }
+        return primarySelectedService && u.category === primarySelectedService.category;
+      })
+    : [];
+  const activeUpgrades = activeAddons;
+
+  // Strictly derived calculation from current active selections only:
+  // const totalDuration = selectedServices.reduce(...) + selectedAddons.reduce(...)
+  const totalDuration =
+    selectedServices.reduce((sum, service) => sum + (Number(service.durationMinutes) || 0), 0) +
+    selectedAddons.reduce((sum, addon) => sum + (Number(addon.durationMinutes) || 0), 0);
+
+  const totalPrice =
+    selectedServices.reduce((sum, service) => sum + (Number(service.price) || 0), 0) +
+    selectedAddons.reduce((sum, addon) => sum + (Number(addon.price) || 0), 0) +
+    homeServiceCharge;
+
+  const totalAmount = totalPrice;
+  const totalDurationMinutes = totalDuration;
+  const depositPercent = DEFAULT_DEPOSIT_PERCENT;
+
   // Optional-upgrades list: same-category menu items that are not already
   // chosen anywhere (services or add-ons), so nothing is offered twice.
-  const chosenServiceIds = new Set([...selectedServices, ...selectedUpgrades].map((s) => s.id));
+  const chosenServiceIds = new Set([...selectedServices, ...activeUpgrades].map((s) => s.id));
   const addonCandidates = (
     primarySelectedService
       ? services.filter((s) => s.category === primarySelectedService.category && !chosenServiceIds.has(s.id))
       : []
-  ).slice(0, 4);
+  ).slice(0, 6);
   const advanceTokenAmount = computeAdvanceDeposit(totalAmount, depositPercent).rupees;
   const remainingAmount = totalAmount - (paymentMethod === 'pay_advance_token' ? advanceTokenAmount : 0);
 
@@ -518,7 +511,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     salonName: profile.businessName,
     // Full list — "Haircut + Balayage + Gel-X Nails" — so the pass, the
     // calendar event and the WhatsApp message all describe the real booking.
-    serviceName: [...selectedServices, ...selectedUpgrades].map((s) => s.name).join(' + ') || 'Selected service',
+    serviceName: [...selectedServices, ...activeUpgrades].map((s) => s.name).join(' + ') || 'Selected service',
     staffName: selectedStylist.name,
     date: bookingDate,
     time: bookingTime,
@@ -534,7 +527,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
 
   const whatsappStatus = describeWhatsappConfirmation({
     phone: guestPhone,
-    otpVerified: isWhatsappVerified,
+    otpVerified: false,
     confirmationSent: whatsappConfirmationSent,
   });
 
@@ -581,7 +574,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
         : { id: 'none', name: 'Unselected service', price: 0 },
       upgrades: [
         ...extraServices.map((s) => ({ id: s.id, name: s.name, price: s.price, durationMinutes: s.durationMinutes })),
-        ...selectedUpgrades.map((u) => ({ id: u.id, name: u.name, price: u.price, durationMinutes: u.durationMinutes })),
+        ...activeUpgrades.map((u) => ({ id: u.id, name: u.name, price: u.price, durationMinutes: u.durationMinutes })),
       ],
       stylist: { id: selectedStylist.id, name: selectedStylist.name },
       date: bookingDate,
@@ -608,16 +601,49 @@ export const BookingModal: React.FC<BookingModalProps> = ({
       .filter(Boolean)
       .join(' + ');
 
+  /** Clear all active service and upgrade selections. */
+  const handleClearAllServices = () => {
+    setSelectedServices([]);
+    setSelectedUpgrades([]);
+  };
+
   /** Toggle one treatment in/out of the multi-service selection. */
   const toggleServiceSelection = (srv: SalonService) => {
     const alreadyChosen = selectedServices.some((s) => s.id === srv.id);
     if (alreadyChosen) {
-      setSelectedServices((prev) => prev.filter((s) => s.id !== srv.id));
+      const nextServices = selectedServices.filter((s) => s.id !== srv.id);
+      setSelectedServices(nextServices);
+      if (nextServices.length === 0) {
+        // Deselected all services: reset all add-ons immediately
+        setSelectedAddons([]);
+        setSelectedUpgrades([]);
+      } else {
+        const nextPrimaryId = nextServices[0]?.id;
+        const wasPrimary = selectedServices[0]?.id === srv.id;
+        if (wasPrimary) {
+          // Primary service deselected: clear add-ons unless explicitly linked to the new primary service
+          setSelectedAddons((prev) =>
+            prev.filter((u) => u.parentServiceId === nextPrimaryId || u.serviceId === nextPrimaryId)
+          );
+        } else {
+          // Non-primary service deselected: clear any add-on linked to this specific service
+          setSelectedAddons((prev) =>
+            prev.filter((u) => u.parentServiceId !== srv.id && u.serviceId !== srv.id && u.id !== srv.id)
+          );
+        }
+        const remainingCategories = new Set(nextServices.map((s) => s.category).filter(Boolean));
+        setSelectedUpgrades((prev) =>
+          prev.filter(
+            (u) => remainingCategories.has(u.category) && !nextServices.some((ns) => ns.id === u.id)
+          )
+        );
+      }
     } else {
       setSelectedServices((prev) => [...prev, srv]);
       // A treatment can only live in one basket: if it was ticked earlier as
       // an add-on (step 2), promote it to a fully selected service.
-      setSelectedUpgrades((prev) => (prev.some((u) => u.id === srv.id) ? prev.filter((u) => u.id !== srv.id) : prev));
+      setSelectedAddons((prev) => (prev.some((u) => u.id === srv.id) ? prev.filter((u) => u.id !== srv.id) : prev));
+      setSelectedUpgrades((prev) => prev.filter((u) => u.id !== srv.id));
     }
   };
 
@@ -1053,7 +1079,6 @@ export const BookingModal: React.FC<BookingModalProps> = ({
   const handleResumeDraft = () => {
     if (!resumableDraft) return;
     applyDraftToForm(resumableDraft);
-    setIsWhatsappVerified(true);
     setResumableDraft(null);
     setPaymentFailure({
       title: 'Advance payment incomplete',
@@ -1130,9 +1155,16 @@ export const BookingModal: React.FC<BookingModalProps> = ({
   // Reset modal state to start fresh
   const handleReset = () => {
     setCurrentStep('service');
-    setOtpDigits(['', '', '', '']);
-    setOtpError('');
-    setIsWhatsappVerified(false);
+    setSelectedCategory('All');
+    clearAllSelections();
+    const resetInitial = initialService || (services && services[0]) || null;
+    setSelectedServices(resetInitial ? [resetInitial] : []);
+    setSelectedUpgrades([]);
+    setSelectedStylist(initialStylist || ANY_SPECIALIST);
+    setBookingType('salon');
+    setPaymentMethod('pay_advance_token');
+    setBookingTime('');
+    setSlotStaffId('');
     setBookingRef('');
 
     setSubmitError('');
@@ -1157,15 +1189,16 @@ export const BookingModal: React.FC<BookingModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs font-sans">
+    <div className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs font-sans">
       <motion.div
-        initial={{ opacity: 0, scale: 0.95, y: 15 }}
+        initial={{ opacity: 0, scale: 0.98, y: 48 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.95, y: 15 }}
-        className="bg-white rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200 w-full max-w-xl max-h-[92vh] flex flex-col overflow-hidden text-slate-800"
+        exit={{ opacity: 0, scale: 0.98, y: 48 }}
+        className="mobile-sheet bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 w-full max-h-[90dvh] sm:max-h-[88dvh] flex flex-col overflow-hidden text-slate-800"
       >
         {/* MODAL HEADER */}
         <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between shrink-0 bg-slate-50/70">
+          <span className="absolute top-2 left-1/2 h-1 w-12 -translate-x-1/2 rounded-full bg-slate-300 sm:hidden" aria-hidden="true" />
           <div className="flex items-center gap-3">
             <span
               className="w-10 h-10 rounded-2xl flex items-center justify-center text-white shadow-xs"
@@ -1180,7 +1213,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                 </h3>
                 {currentStep !== 'confirmed' && (
                   <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-slate-200 text-slate-700">
-                    Step {currentStep === 'service' ? '1/5' : currentStep === 'datetime' ? '2/5' : currentStep === 'guest' ? '3/5' : currentStep === 'otp' ? '4/5' : '5/5'}
+                    Step {currentStep === 'service' ? '1/5' : currentStep === 'upgrades' ? '2/5' : currentStep === 'datetime' ? '3/5' : currentStep === 'guest' ? '4/5' : '5/5'}
                   </span>
                 )}
               </div>
@@ -1229,6 +1262,16 @@ export const BookingModal: React.FC<BookingModalProps> = ({
 
         {/* MODAL BODY (SCROLLABLE) */}
         <div className="p-4 sm:p-6 overflow-y-auto flex-1 flex flex-col gap-4">
+
+          {loyalty?.programEnabled && (
+            <div className="flex items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-amber-950">
+              <div className="min-w-0">
+                <p className="text-xs font-black">{loyalty.tier ? `${loyalty.tier} rewards` : 'Salon rewards active'}</p>
+                <p className="text-[11px] text-amber-800">{loyalty.pointsBalance !== undefined ? `${loyalty.pointsBalance.toLocaleString('en-IN')} points available` : 'Points and tier discounts apply at checkout.'}</p>
+              </div>
+              {loyalty.tierDiscount ? <span className="shrink-0 rounded-lg bg-amber-200 px-2 py-1 text-[10px] font-black">{loyalty.tierDiscount}% OFF</span> : <Sparkles className="h-5 w-5 shrink-0 text-amber-600" />}
+            </div>
+          )}
 
           {/* Interrupted-payment draft found for THIS salon (e.g. the tab
               reloaded while the UPI app was open). Offered, never forced. */}
@@ -1311,30 +1354,106 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                   explicit Add to Booking / Remove toggle, and the summary bar
                   at the bottom of the modal updates price + duration live. */}
               <div>
-                <div className="flex items-center justify-between mb-1">
+                <div className="flex items-center justify-between mb-1.5">
                   <label className="text-xs font-bold font-mono-caps text-slate-700">
                     2. Select Treatment / Service
                   </label>
-                  <span
-                    className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${
-                      selectedServices.length > 0
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-white text-slate-500 border-slate-200'
-                    }`}
-                  >
-                    {selectedServices.length} Selected
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {selectedServices.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleClearAll}
+                        data-testid="clear-all-services-button"
+                        className="text-[10px] font-mono font-bold text-rose-600 hover:text-rose-700 hover:underline cursor-pointer transition-colors"
+                        title="Clear all selected services and add-ons"
+                      >
+                        Clear All
+                      </button>
+                    )}
+                    <span
+                      className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${
+                        selectedServices.length > 0
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-500 border-slate-200'
+                      }`}
+                    >
+                      {selectedServices.length} Selected
+                    </span>
+                  </div>
                 </div>
+
+                {/* Category Filter Pills */}
+                {serviceCategories.length > 2 && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-2 mb-1 scrollbar-none">
+                    {serviceCategories.map((cat) => {
+                      const isActive = selectedCategory === cat;
+                      const count = cat === 'All'
+                        ? (services || []).length
+                        : (services || []).filter((s) => s.category === cat).length;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setSelectedCategory(cat)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap flex items-center gap-1 ${
+                            isActive
+                              ? 'bg-slate-900 text-white shadow-2xs'
+                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
+                          }`}
+                        >
+                          <span>{cat}</span>
+                          <span className={`text-[9px] px-1 rounded-full ${isActive ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-600'}`}>
+                            {count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
                 <p className="text-[10px] text-slate-500 mb-2">
                   Combine treatments in one visit (e.g. haircut + balayage + nails) — tap a card or use its button. Price &amp; duration update instantly.
                 </p>
-                {services.length === 0 ? (
+
+                {/* Main Category Filter Tabs */}
+                {serviceCategories.length > 2 && (
+                  <div
+                    className="flex items-center gap-1.5 overflow-x-auto pb-1.5 mb-2 scrollbar-none"
+                    role="tablist"
+                    aria-label="Filter services by category"
+                  >
+                    {serviceCategories.map((cat) => {
+                      const isCatActive = selectedCategory === cat;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          role="tab"
+                          aria-selected={isCatActive}
+                          data-testid={`category-tab-${cat.toLowerCase().replace(/\s+/g, '-')}`}
+                          onClick={() => handleCategorySwitch(cat)}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                            isCatActive
+                              ? 'bg-slate-900 text-white font-bold shadow-xs'
+                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          }`}
+                        >
+                          {cat}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {filteredServices.length === 0 ? (
                   <div className="p-4 rounded-xl border border-dashed border-slate-300 bg-slate-50 text-center text-[11px] text-slate-500">
-                    The service menu is still loading — please try again in a moment.
+                    {services.length === 0
+                      ? 'No services are available to book online yet. Please contact the salon.'
+                      : <>No services found in category &quot;{selectedCategory}&quot;.</>}
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 gap-2 max-h-56 overflow-y-auto pr-1" role="group" aria-label="Available services">
-                    {(services || []).map((srv) => {
+                    {filteredServices.map((srv) => {
                       const isSelected = selectedServices.some((s) => s.id === srv.id);
                       return (
                         <div
@@ -1370,18 +1489,29 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                             <div className="flex items-center gap-2">
                               <span className={`font-extrabold text-xs ${isSelected ? 'text-slate-900' : 'text-slate-800'}`}>{srv.name}</span>
                               {srv.popular && (
-                                <span className="px-2 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-amber-950 text-[10px] font-extrabold shrink-0">
-                                  Popular
+                                <span
+                                  className="px-2 py-0.5 rounded-full text-white text-[10px] font-mono font-extrabold shrink-0 shadow-2xs border border-white/20 tracking-wider uppercase inline-flex items-center gap-1"
+                                  style={{
+                                    backgroundColor: themeAccentHex || '#10b981',
+                                    color: 'var(--accent-text-color, #ffffff)',
+                                  }}
+                                >
+                                  <Sparkles className="w-2.5 h-2.5 shrink-0" />
+                                  <span>Popular</span>
                                 </span>
                               )}
                             </div>
                             <div className="text-[11px] text-slate-600 font-medium flex items-center gap-2 mt-1">
                               <span className="bg-slate-100 px-1.5 py-0.5 rounded text-slate-700 font-mono text-[10px]">{srv.category}</span>
-                              <span>•</span>
-                              <span className="flex items-center gap-1 font-mono text-slate-700">
-                                <Clock className="w-3 h-3 text-slate-500" />
-                                {srv.durationMinutes} mins
-                              </span>
+                              {srv.showDuration !== false && (
+                                <>
+                                  <span>•</span>
+                                  <span className="flex items-center gap-1 font-mono text-slate-700">
+                                    <Clock className="w-3 h-3 text-slate-500" />
+                                    {srv.durationMinutes} mins
+                                  </span>
+                                </>
+                              )}
                             </div>
                           </div>
 
@@ -1464,7 +1594,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                         }`}
                       >
                         <img
-                          src={st.avatarUrl}
+                          src={st.avatarUrl || undefined}
                           alt={st.name}
                           className="w-9 h-9 rounded-full object-cover shadow-xs"
                         />
@@ -1509,12 +1639,26 @@ export const BookingModal: React.FC<BookingModalProps> = ({
               exit={{ opacity: 0, x: -10 }}
               className="flex flex-col gap-4"
             >
-              <h4 className="font-bold text-sm text-slate-900">Make your service even better!</h4>
-              <p className="text-[11px] text-slate-500">
-                {selectedUpgrades.length > 0
-                  ? `${selectedUpgrades.length} add-on${selectedUpgrades.length > 1 ? 's' : ''} added · same-category extras for ${primarySelectedService?.name || 'your visit'}`
-                  : `Popular add-ons for ${primarySelectedService?.name || 'your visit'}`}
-              </p>
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h4 className="font-bold text-sm text-slate-900">Make your service even better!</h4>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {selectedUpgrades.length > 0
+                      ? `${selectedUpgrades.length} add-on${selectedUpgrades.length > 1 ? 's' : ''} added · recommended extras for your visit`
+                      : `Popular add-ons for ${primarySelectedService?.name || 'your visit'}`}
+                  </p>
+                </div>
+                {selectedUpgrades.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedUpgrades([])}
+                    className="text-[10px] text-rose-600 hover:text-rose-700 font-bold cursor-pointer underline shrink-0 mt-0.5"
+                    title="Remove all optional add-ons"
+                  >
+                    Clear Add-ons
+                  </button>
+                )}
+              </div>
 
               <div className="grid grid-cols-1 gap-2 max-h-60 overflow-y-auto pr-1">
                 {addonCandidates.length === 0 ? (
@@ -1524,18 +1668,31 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                 ) : (
                   addonCandidates.map(addon => {
                     const isSelected = selectedUpgrades.some(u => u.id === addon.id);
+                    const handleToggleAddon = () => {
+                      if (isSelected) {
+                        setSelectedUpgrades(prev => prev.filter(u => u.id !== addon.id));
+                      } else {
+                        const linkedAddon: SalonService = {
+                          ...addon,
+                          parentServiceId: primarySelectedService ? primarySelectedService.id : undefined,
+                          serviceId: primarySelectedService ? primarySelectedService.id : undefined,
+                        };
+                        setSelectedUpgrades(prev => [...prev, linkedAddon]);
+                      }
+                    };
                     return (
                         <div
                             key={addon.id}
                             role="checkbox"
                             aria-checked={isSelected}
-                            onClick={() => {
-                                if (isSelected) {
-                                    setSelectedUpgrades(prev => prev.filter(u => u.id !== addon.id));
-                                } else {
-                                    setSelectedUpgrades(prev => [...prev, addon]);
-                                }
+                            tabIndex={0}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                handleToggleAddon();
+                              }
                             }}
+                            onClick={handleToggleAddon}
                             className={`group p-3 rounded-xl border cursor-pointer transition-all flex items-center gap-3 ${
                                 isSelected ? 'border-slate-900 bg-slate-50 ring-1 ring-slate-900' : 'border-slate-200 hover:border-slate-300 bg-white'
                             }`}
@@ -1551,10 +1708,12 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                             </span>
                             <div className="min-w-0 flex-1">
                               <div className="text-xs font-bold text-slate-900">{addon.name}</div>
-                              <div className="text-[10px] text-slate-500 font-mono mt-0.5 flex items-center gap-1">
-                                <Clock className="w-3 h-3 text-slate-400" />
-                                {addon.durationMinutes} mins
-                              </div>
+                              {addon.showDuration !== false && (
+                                <div className="text-[10px] text-slate-500 font-mono mt-0.5 flex items-center gap-1">
+                                  <Clock className="w-3 h-3 text-slate-400" />
+                                  {addon.durationMinutes} mins
+                                </div>
+                              )}
                             </div>
                             <div className="text-xs font-mono font-bold text-slate-900 shrink-0">₹{formatIndianMoney(addon.price)}</div>
                         </div>
@@ -1586,7 +1745,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
           )}
 
           {/* ========================================================= */}
-          {/* STEP 2: SELECT DATE & TIME SLOT (WITH 5-MIN LOCK TIMER) */}
+          {/* SELECT DATE & TIME SLOT */}
           {/* ========================================================= */}
           {currentStep === 'datetime' && (
             <motion.div
@@ -1614,12 +1773,10 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      const d = new Date();
-                      d.setDate(d.getDate() + 1);
-                      setBookingDate(d.toISOString().split('T')[0]);
+                      setBookingDate(salonBookingDate(new Date(), 1));
                     }}
                     className={`px-3 py-1.5 text-xs font-bold rounded-lg border cursor-pointer ${
-                      bookingDate !== todayStr ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200'
+                      bookingDate === salonBookingDate(new Date(), 1) ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200'
                     }`}
                   >
                     Tomorrow
@@ -1637,8 +1794,21 @@ export const BookingModal: React.FC<BookingModalProps> = ({
               </div>
 
               {availability.loading && <p role="status">Loading available times…</p>}
-              {availability.error && <p role="alert">{availability.error} <button onClick={availability.refresh} className="underline">Retry availability</button></p>}
-              {!availability.loading && !availability.error && !availableTimes.length && <p>No available appointments for these services and this date. Choose another date or specialist.</p>}
+              {/* A salon that has switched online booking OFF is a permanent state: a retry can never fix it, so we replace the misleading "Retry availability" button with a clear "contact the salon" instruction. */}
+              {availability.error && availability.code==='online_booking_disabled' && (
+                <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+                  <p className="font-semibold">This salon isn&apos;t accepting online bookings right now.</p>
+                  <p className="mt-1">Please contact the salon directly to book your appointment.</p>
+                </div>
+              )}
+              {availability.error && availability.code==='salon_not_found' && (
+                <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+                  <p className="font-semibold">This salon could not be found.</p>
+                  <p className="mt-1">Check the link and try again.</p>
+                </div>
+              )}
+              {availability.error && availability.code!=='online_booking_disabled' && availability.code!=='salon_not_found' && <p role="alert">{availability.error} <button type="button" onClick={availability.refetchSlots} className="underline">Retry availability</button></p>}
+              {!availability.loading && !availability.error && !availableTimes.length && <p>No available time slots for this date. Choose another date or specialist.</p>}
               {/* Time Slot Availability Grid */}
               <div>
                 <div className="flex items-center justify-between mb-1.5">
@@ -1724,7 +1894,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
           {/* ========================================================= */}
           {currentStep === 'guest' && (
             <motion.form
-              onSubmit={handleProceedToOtp}
+              onSubmit={handleProceedToPayment}
               initial={{ opacity: 0, x: 10 }}
               animate={{ opacity: 1, x: 0 }}
               exit={{ opacity: 0, x: -10 }}
@@ -1780,7 +1950,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                     <input
                       type="tel"
                       required
-                      maxLength={14}
+                      maxLength={20}
                       value={guestPhone}
                       onChange={(e) => {
                         setGuestPhone(e.target.value);
@@ -1801,7 +1971,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                   </p>
                 ) : (
                   <p className="text-[11px] text-slate-400 mt-1">
-                    We will send a 4-digit verification code to this WhatsApp number on the next step.
+                    Please enter the number the salon can use to contact you about this appointment.
                   </p>
                 )}
               </div>
@@ -1868,139 +2038,11 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                   className="flex-1 py-3 rounded-xl font-bold text-xs text-white shadow-md flex items-center justify-center gap-2 cursor-pointer transition-opacity hover:opacity-95"
                   style={{ backgroundColor: themeAccentHex }}
                 >
-                  <span>Proceed to WhatsApp OTP</span>
+                  <span>Continue to payment</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
             </motion.form>
-          )}
-
-          {/* ========================================================= */}
-          {/* STEP 4: WHATSAPP OTP VERIFICATION (MOCK STEP: '1234') */}
-          {/* ========================================================= */}
-          {currentStep === 'otp' && (
-            <motion.div
-              initial={{ opacity: 0, scale: 0.96 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.96 }}
-              className="flex flex-col items-center text-center gap-4 py-2"
-            >
-              {/* WhatsApp Security Icon */}
-              <div className="w-14 h-14 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center shadow-xs">
-                <MessageSquare className="w-7 h-7" />
-              </div>
-
-              <div>
-                <div className="flex items-center justify-center gap-1.5">
-                  <h4 className="font-bold text-lg text-slate-900">Verify WhatsApp Number</h4>
-                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                </div>
-                <p className="text-xs text-slate-500 max-w-sm mt-1">
-                  We've sent a 4-digit verification code via WhatsApp to:
-                </p>
-                <div className="flex items-center justify-center gap-2 mt-1.5">
-                  <span className="font-mono font-bold text-sm text-slate-800 bg-slate-100 px-3 py-1 rounded-lg border border-slate-200">
-                    +91 {sanitizeIndianPhone(guestPhone)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setCurrentStep('guest')}
-                    className="text-xs font-bold text-emerald-700 hover:underline cursor-pointer"
-                  >
-                    Change Mobile Number
-                  </button>
-                </div>
-              </div>
-
-              {/* Helper Test Badge */}
-              <div
-                onClick={handleAutofillMockOtp}
-                className="bg-amber-50 border border-amber-300 text-amber-900 rounded-xl px-3.5 py-1.5 text-xs flex items-center gap-2 cursor-pointer hover:bg-amber-100 transition-colors shadow-2xs"
-                title="Click to autofill 1234"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-amber-600" />
-                <span>Test OTP Code: <strong className="font-mono font-bold text-amber-950">1234</strong></span>
-                <span className="text-[10px] bg-amber-200 text-amber-900 px-1.5 py-0.2 rounded font-mono font-bold">
-                  Click to fill
-                </span>
-              </div>
-
-              {/* 4-Digit OTP Input Boxes */}
-              <div className="flex items-center justify-center gap-3 my-2">
-                {otpDigits.map((digit, idx) => (
-                  <input
-                    key={idx}
-                    ref={otpInputRefs[idx]}
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={1}
-                    value={digit}
-                    onChange={(e) => handleOtpChange(idx, e.target.value)}
-                    onKeyDown={(e) => handleOtpKeyDown(idx, e)}
-                    onPaste={idx === 0 ? handleOtpPaste : undefined}
-                    className={`w-12 h-14 sm:w-14 sm:h-16 rounded-xl border text-center font-mono font-extrabold text-xl sm:text-2xl transition-all outline-none ${
-                      otpError
-                        ? 'border-rose-400 bg-rose-50/50 text-rose-900 focus:ring-2 focus:ring-rose-400'
-                        : digit
-                        ? 'border-emerald-600 bg-emerald-50/40 text-slate-900 ring-1 ring-emerald-600'
-                        : 'border-slate-300 bg-white text-slate-900 focus:ring-2 focus:ring-slate-900'
-                    }`}
-                  />
-                ))}
-              </div>
-
-              {/* Validation Error Message */}
-              {otpError && (
-                <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 px-3.5 py-2 rounded-xl flex items-center gap-1.5 animate-shake">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{otpError}</span>
-                </div>
-              )}
-
-              {/* Resend Notice */}
-              {otpResentNotice && (
-                <div className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-xl">
-                  ✓ Fresh verification code sent to +91 {sanitizeIndianPhone(guestPhone)}!
-                </div>
-              )}
-
-              {/* Resend OTP Timer Controls */}
-              <div className="flex items-center justify-center gap-2 text-xs text-slate-500 font-mono">
-                {resendTimer > 0 ? (
-                  <span>Resend code in <strong className="text-slate-700">{resendTimer}s</strong></span>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={handleResendOtp}
-                    className="font-bold text-emerald-700 hover:underline flex items-center gap-1 cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Resend OTP on WhatsApp</span>
-                  </button>
-                )}
-              </div>
-
-              {/* Actions */}
-              <div className="w-full flex items-center gap-2 pt-3">
-                <button
-                  type="button"
-                  onClick={() => setCurrentStep('guest')}
-                  className="px-4 py-3 rounded-xl border border-slate-300 text-slate-700 font-bold text-xs hover:bg-slate-50 cursor-pointer flex items-center gap-1.5"
-                >
-                  <ArrowLeft className="w-4 h-4" />
-                  <span>Change Number</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleVerifyOtp}
-                  className="flex-1 py-3 rounded-xl font-bold text-xs text-white shadow-md flex items-center justify-center gap-2 cursor-pointer transition-opacity hover:opacity-95"
-                  style={{ backgroundColor: themeAccentHex }}
-                >
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>Verify WhatsApp & Continue</span>
-                </button>
-              </div>
-            </motion.div>
           )}
 
           {/* ========================================================= */}
@@ -2013,15 +2055,8 @@ export const BookingModal: React.FC<BookingModalProps> = ({
               exit={{ opacity: 0, x: -10 }}
               className="flex flex-col gap-4"
             >
-              {/* WhatsApp Verified Ribbon */}
-              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between text-xs text-emerald-900">
-                <div className="flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>WhatsApp Verified: <strong>+91 {sanitizeIndianPhone(guestPhone)}</strong></span>
-                </div>
-                <span className="text-[10px] font-mono font-bold bg-emerald-200 text-emerald-900 px-2 py-0.5 rounded">
-                  OTP VERIFIED
-                </span>
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700">
+                Contact number: <strong>+91 {sanitizeIndianPhone(guestPhone)}</strong>
               </div>
 
               {/* Comprehensive Booking Summary Card — itemises EVERY chosen
@@ -2042,17 +2077,21 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                       <span className="min-w-0 font-semibold text-slate-800">
                         {selectedServices.length > 1 && <span className="text-slate-400 font-mono mr-1">{idx + 1}.</span>}
                         {srv.name}
-                        <span className="text-slate-400 font-normal"> ({srv.durationMinutes} mins)</span>
+                        {srv.showDuration !== false && (
+                          <span className="text-slate-400 font-normal"> ({srv.durationMinutes} mins)</span>
+                        )}
                       </span>
                       <span className="font-mono font-bold text-slate-900 shrink-0">₹{formatIndianMoney(srv.price)}</span>
                     </div>
                   ))}
-                  {selectedUpgrades.map((upgrade) => (
+                  {activeUpgrades.map((upgrade) => (
                     <div key={upgrade.id} className="flex items-start justify-between gap-3">
                       <span className="min-w-0 text-slate-700">
                         <span className="text-[9px] font-mono font-bold uppercase tracking-wide text-slate-400 mr-1">Add-on:</span>
                         {upgrade.name}
-                        <span className="text-slate-400 font-normal"> ({upgrade.durationMinutes} mins)</span>
+                        {upgrade.showDuration !== false && (
+                          <span className="text-slate-400 font-normal"> ({upgrade.durationMinutes} mins)</span>
+                        )}
                       </span>
                       <span className="font-mono font-bold text-slate-900 shrink-0">₹{formatIndianMoney(upgrade.price)}</span>
                     </div>
@@ -2072,7 +2111,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                   <div>
                     <span className="text-slate-400 block font-mono text-[10px] uppercase">Total Fee</span>
                     <span className="text-[10px] text-slate-500 font-mono">
-                      {selectedServices.length + selectedUpgrades.length} item{selectedServices.length + selectedUpgrades.length !== 1 ? 's' : ''} • {totalDurationMinutes} mins
+                      {selectedServices.length + activeUpgrades.length} item{selectedServices.length + activeUpgrades.length !== 1 ? 's' : ''} • {totalDurationMinutes} mins
                     </span>
                   </div>
                   <div className="font-bold text-base text-slate-900 font-mono">
@@ -2080,6 +2119,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                   </div>
                 </div>
 
+                <BookingPriceBreakdown total={totalAmount} />
                 <div className="grid grid-cols-2 gap-2 text-[11px]">
                   <div>
                     <span className="text-slate-400 block font-mono text-[10px]">Date & Time</span>
@@ -2115,7 +2155,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                       Pay ₹{advanceTokenAmount.toLocaleString('en-IN')} token via UPI to secure slot. Remaining ₹{remainingAmount.toLocaleString('en-IN')} at salon.
                     </p>
                     <span className="text-[10px] font-mono text-emerald-700 font-bold">
-                      VIP Priority Slot Hold
+                      Slot availability is confirmed when booking succeeds
                     </span>
                   </div>
                 </div>
@@ -2308,15 +2348,19 @@ export const BookingModal: React.FC<BookingModalProps> = ({
           >
             <div className="flex items-center gap-2 min-w-0">
               <span
+                data-testid="summary-services-count"
                 className={`px-2 py-1 rounded-lg text-[10px] font-extrabold font-mono shrink-0 ${
                   selectedServices.length > 0 ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-500'
                 }`}
               >
                 {selectedServices.length} Service{selectedServices.length !== 1 ? 's' : ''} Selected
               </span>
-              {selectedUpgrades.length > 0 && (
-                <span className="px-2 py-1 rounded-lg text-[10px] font-extrabold font-mono bg-emerald-50 text-emerald-800 border border-emerald-200 shrink-0">
-                  +{selectedUpgrades.length} Add-on{selectedUpgrades.length !== 1 ? 's' : ''}
+              {selectedAddons.length > 0 && (
+                <span
+                  data-testid="summary-upgrades-count"
+                  className="px-2 py-1 rounded-lg text-[10px] font-extrabold font-mono bg-emerald-50 text-emerald-800 border border-emerald-200 shrink-0"
+                >
+                  +{selectedAddons.length} Add-on{selectedAddons.length !== 1 ? 's' : ''}
                 </span>
               )}
               <span className="hidden md:inline text-[10px] text-slate-500 font-mono truncate min-w-0 max-w-[240px]">
@@ -2324,12 +2368,12 @@ export const BookingModal: React.FC<BookingModalProps> = ({
               </span>
             </div>
             <div className="flex items-center gap-3 text-xs font-mono shrink-0">
-              <span className="text-slate-700">
-                Total: <strong className="text-slate-900 font-extrabold">₹{formatIndianMoney(totalAmount)}</strong>
+              <span className="text-slate-700" data-testid="summary-total-price">
+                Total: <strong className="text-slate-900 font-extrabold">₹{formatIndianMoney(totalPrice)}</strong>
               </span>
-              <span className="flex items-center gap-1 text-slate-600">
+              <span className="flex items-center gap-1 text-slate-600" data-testid="summary-total-duration">
                 <Clock className="w-3.5 h-3.5 text-slate-400" />
-                <strong className="text-slate-900 font-extrabold">{totalDurationMinutes}</strong> mins
+                <strong className="text-slate-900 font-extrabold">{totalDuration}</strong> mins
               </span>
             </div>
           </div>

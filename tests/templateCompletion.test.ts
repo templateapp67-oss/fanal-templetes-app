@@ -611,6 +611,7 @@ test('the status screen shows a completed ready state with a plain Template App 
 
 test('completed users always resolve to the status screen — never referral, login or signup again', () => {
   assert.equal(phaseFromOnboardingState({ status: 'template_completed', linked: true }), 'completed');
+  // Completed owners see the ready status, never repeat referral or signup.
   for (const requested of ['login', 'signup', 'forgot-password', 'referral', 'status'] as const) {
     assert.equal(resolveOnboardingRoute({ hasSession: true, phase: 'completed', requested }), 'status');
   }

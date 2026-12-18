@@ -65,11 +65,11 @@ import {
   PartnerPortalPendingReview,
   PartnerPortalRejected,
   PartnerPortalVerifying,
-  PLATFORM_LOGO_URL,
 } from '../src/components/PartnerPortalLogin';
 import {
   PARTNER_PORTAL_LOGIN_TITLE,
   PARTNER_PORTAL_LOGIN_VERIFYING_LABEL,
+  PARTNER_PORTAL_PENDING_TITLE,
   PARTNER_PORTAL_UNAUTHORIZED_TITLE,
 } from '../src/lib/partnerPortalAuth';
 
@@ -141,10 +141,11 @@ test('the resolver grants only an ACTIVE partner and denies every other account 
   assert.equal(resolvePartnerPortalLogin({ ...base, userId: PARTNER_A, partnerRow: ROW_ACTIVE }), 'granted');
   // Normal user: zero partner rows → no access to the portal.
   assert.equal(resolvePartnerPortalLogin({ ...base, userId: USER_1, partnerRow: null }), 'unauthorized');
-  // Pending application: hold, never the dashboard.
+  // A pending application remains outside the portal until an admin approves
+  // it and the backend creates the active partner row.
   assert.equal(
     resolvePartnerPortalLogin({ ...base, userId: USER_1, partnerRow: null, applicationStatus: 'pending' }),
-    'pending-review'
+    'pending'
   );
   // Rejected application: denied.
   assert.equal(
@@ -208,9 +209,13 @@ function formElement(overrides: Partial<Parameters<typeof PartnerPortalLoginForm
 
 test('the login page shows the platform logo and the exact "Growth Partner Login" heading', () => {
   const html = render(formElement());
-  assert.ok(html.includes('alt="Nexora Logo"'), 'the platform logo is an image with alt text');
-  assert.ok(html.includes(PLATFORM_LOGO_URL), 'the logo asset is the platform brand mark');
-  assert.ok(html.includes('Nexora</span>'), 'the wordmark renders next to the logo');
+  assert.ok(html.includes('alt="Nexora SalonOS"'), 'the platform logo is an image with alt text');
+  // The brand moved to the bundled SalonOS asset (the retired Google-hosted
+  // PLATFORM_LOGO_URL import stays exported for compatibility); the pin is the
+  // property that matters: the bundled asset, not an external URL.
+  assert.ok(html.includes('nexora-salonos-logo'), 'the logo asset is the bundled SalonOS brand mark');
+  assert.ok(!html.includes('googleusercontent.com'), 'no retired external logo URL survives');
+  assert.ok(html.includes('NEXORA</span>'), 'the wordmark renders next to the logo');
   const headings = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/g) ?? [];
   assert.equal(headings.length, 1, 'exactly one h1');
   assert.ok(
@@ -267,7 +272,7 @@ test('the loading state disables the form and relabels the button; errors render
 });
 
 test('the brand mark, verifying state and denial cards render without partner data', () => {
-  assert.ok(render(React.createElement(PartnerBrandMark)).includes('alt="Nexora Logo"'));
+  assert.ok(render(React.createElement(PartnerBrandMark)).includes('alt="Nexora SalonOS"'));
   const verifying = render(React.createElement(PartnerPortalVerifying));
   assert.ok(verifying.includes(PARTNER_PORTAL_LOGIN_VERIFYING_LABEL));
   assert.ok(verifying.includes('role="status"'));
@@ -276,7 +281,18 @@ test('the brand mark, verifying state and denial cards render without partner da
   const unauthorized = render(React.createElement(PartnerPortalUnauthorized));
   assert.ok(unauthorized.includes(PARTNER_PORTAL_UNAUTHORIZED_TITLE));
   assert.ok(unauthorized.includes('You do not have access to the Growth Partner portal.'));
-  assert.ok(unauthorized.includes('Sign in with a different account'));
+  // The access card promotes BOTH ways forward: Sign Up (Become a Growth
+  // Partner) immediately followed by a clear, direct Sign In (Login) option.
+  assert.ok(unauthorized.includes('Become a Growth Partner'));
+  assert.ok(unauthorized.includes('Sign In'));
+  assert.ok(
+    unauthorized.indexOf('Sign In') > unauthorized.indexOf('Become a Growth Partner'),
+    'the Sign In option is promoted right after the Sign Up button'
+  );
+  assert.ok(
+    !unauthorized.includes('Sign in with a different account'),
+    'the old switch-account wording is replaced by the direct Sign In flow'
+  );
 
   const inactive = render(React.createElement(PartnerPortalInactive));
   assert.ok(inactive.includes(GROWTH_PARTNER_INACTIVE_TITLE));
@@ -285,7 +301,7 @@ test('the brand mark, verifying state and denial cards render without partner da
   const pending = render(
     React.createElement(PartnerPortalPendingReview, { submittedAt: '2026-09-10T00:00:00Z' })
   );
-  assert.ok(pending.includes('Application under review'));
+  assert.ok(pending.includes(PARTNER_PORTAL_PENDING_TITLE));
   assert.doesNotMatch(pending, /ALPHA01/);
 
   const rejected = render(React.createElement(PartnerPortalRejected));
@@ -630,7 +646,8 @@ test('the backend grants an ACTIVE partner and denies pending / rejected / suspe
       'inactive'
     );
 
-    // A pending application (submitted as the user, reviewed by nobody yet).
+    // A completed application remains pending until an administrator approves
+    // it and creates the active partner row.
     await asUser(
       db,
       USER_1,
@@ -652,7 +669,7 @@ test('the backend grants an ACTIVE partner and denies pending / rejected / suspe
         applicationStatus: applicationRow.rows[0].status,
         loadError: null,
       }),
-      'pending-review'
+      'pending'
     );
 
     // A rejected application → denied. (Review runs as an admin/service role,

@@ -8,8 +8,10 @@ deployment must add is three things, in this order:
 1. **A live Supabase connection** (`.env`) — without it the app runs in mock
    mode and the area shows *"Growth Partner area needs a live connection"*.
 2. **The Growth Partner migrations**, applied in the order below.
-3. **One approved partner row** for your account — the area is denied to every
-   signed-in user who is not in `public.growth_partners`.
+3. **A partner row for your account** — the area is denied to every signed-in
+   user who is not in `public.growth_partners`. With migration
+   `20260922091000` a signed-in account provisions itself (see §4b); without it,
+   create the row as in §4a/§4c.
 
 Then verify with one command:
 
@@ -71,6 +73,14 @@ $$;
 
 `private` is not exposed by PostgREST, so the admin list is not readable over
 the API.
+* `private.is_trusted_server_or_admin()` — the ledger half of the portal gates on
+  it (`release_partner_earnings()` makes cleared commission withdrawable,
+  `admin_mark_partner_payout_paid()` pays a request out), and no migration in this
+  repository defined it. `20260930000200_partner_portal_section_reads.sql` now
+  creates the minimum — superuser, or the same `app.is_admin` claim
+  `private.is_admin()` reads, or `service_role` — **only when the function does not
+  already exist**: if your project has its own predicate for who may move money,
+  that one stays in force untouched.
 
 ## 3. Migrations, in this order
 
@@ -88,6 +98,49 @@ file is idempotent:
 | 7 | `20260918_partner_dashboard_inactive_guard.sql` | paused partners denied by the backend |
 | 8 | `20260919_growth_partner_area_contract_alignment.sql` | **required** — see below |
 | 9 | `20260920_growth_partner_application_queue.sql` | `list_growth_partner_applications` — the admin review queue (admin-only) |
+| 10 | `20260928_partner_referrals_table.sql`, `20260929_partner_referral_events_rls.sql` | `partner_referrals`, `partner_referral_events` and `growth_partners.id` — **must precede the portal sections below** |
+| 11 | `20260930000000_partner_portal_operations.sql` | the operational model the Earnings/Withdrawals/Marketing/Levels/Leaderboards/Notifications/Support sections read: `partner_earnings`, `partner_payout_requests`, `partner_level_definitions` (+ seeded tiers), `partner_notifications`, `partner_notification_preferences`, `partner_marketing_assets`, `partner_support_tickets`, `partner_support_attachments`, own-row RLS for all of it, the two private buckets, and the `get_my_partner_*` / `request_my_partner_payout` / `record_partner_subscription_commission` / `release_partner_earnings` / `admin_mark_partner_payout_paid` RPCs |
+| 12 | `20260922085236_enable_growth_partner_open_enrollment.sql` | open enrollment: a signed-in account that submits its own validated application is approved immediately (the `/partner/login` "Become a Growth Partner" form) |
+| 13 | `20260922091000_direct_growth_partner_dashboard_access.sql` | **`ensure_my_growth_partner()`** — direct self-enrollment for `auth.uid()`. Required by `/partner/dashboard`: without it every denial screen's "Instantly Approve & Access" action and the login page's automatic activation cannot run (see 7.4) |
+| 14 | `20260930000200_partner_portal_section_reads.sql` | the reads/writes section 7.3 still needed on top: `get_my_partner_payout_requests`, `cancel_my_partner_payout_request`, `get_my_partner_support_tickets`, `get_my_partner_notification_preferences`, `update_my_partner_notification_preferences`, `get_partner_marketing_asset_categories`; the private `partner-marketing-assets` bucket; `private.is_trusted_server_or_admin()` when §2's prerequisite is missing; and a forward fix to `get_my_partner_earnings` / `request_my_partner_payout` so a **paid** payout stays spent (see 7.3) |
+| 15 | `20261030000000_partner_applications_hardening.sql` | **application hardening** — validated formats (12-digit Aadhaar, PAN, 10-digit phone), one application per account and per KYC number (duplicates raise `23505` → HTTP 409), the RLS policies (`INSERT` own row as `pending`, `SELECT` own row), the indexes, and `public.partner_applications` (a `security_invoker` view exposing `id, user_id, full_name, phone, kyc_type, kyc_number, status, created_at`). See [PARTNER_APPLICATION_SUBMISSION_FIX.md](./PARTNER_APPLICATION_SUBMISSION_FIX.md) |
+| 16 | `20261031000000_partner_kyc_status_vocabulary.sql` | **KYC state reconciliation** — drops a stale `kyc_status` CHECK that only allows `('pending','approved','rejected')` and re-adds one constraint that accepts the canonical states plus the legacy `pending` alias, normalizing already-stored legacy rows. Without it, a project whose column predates `20260911101201` refuses every application (`submitted` → `23514`) |
+| 17 | `20261031000001_partner_kyc_reference_normalizer_fix.sql` | **normalizer signature fix** — creates the two-argument `normalize_partner_kyc_reference(text, text)` the hardening migration's normalize trigger already calls (only the one-argument form was created, so every insert failed with `42883`). The one-argument form now delegates to it |
+
+**The portal files now sort exactly where they apply.** They used to be named
+`20260918035349_partner_portal_operations.sql`, `20260918070000_partner_account_settings.sql`,
+`20260919120000_partner_portal_section_reads.sql` and
+`20260919130000_partner_account_security_settings.sql` — names that sort *before*
+`20260928_partner_referrals_table.sql` / `20260929_partner_referral_events_rls.sql`,
+even though `partner_earnings.partner_id` and the referral joins FK to the
+`growth_partners(id)` / `partner_referrals` / `partner_referral_events` those two
+create. A runner that sorts by file name (`supabase db push`, `supabase migration
+up`) therefore applied them first, failed them with `column "id" referenced in
+foreign key constraint does not exist`, rolled them back — and left the project
+with **no portal schema**, so every operational section (the asset library
+included) answered `PGRST202` and rendered
+"The partner operations schema is not applied to this project yet."
+
+They are renamed `20260930000000`–`20260930000400` (plus
+`20260930000400_reload_postgrest_schema_partner_security.sql`), i.e. after every
+dependency. The SQL is unchanged and idempotent, so re-running the renamed files
+on a project that already has the schema is a no-op, and a project whose run
+failed gets the schema installed. `tests/migrationOrder.test.ts` applies the whole
+chain in file-name order on a real Postgres and fails if any migration errors or
+the portal schema is missing.
+
+Inside that window they run on **either** `growth_partners` generation:
+`my_active_partner_id()` and `get_partner_leaderboard()` look the `status`
+column up in `information_schema` and use `is_active` alone when the table has
+no approval column — the same two-branch idiom
+`20260919_growth_partner_area_contract_alignment.sql` established, and for the
+same reason (`language sql` resolves columns at CREATE time, so an unguarded
+`gp.status` made the whole file uninstallable on a project built from this
+repository). Their storage halves are likewise conditional: with no
+`storage.buckets` (a bare Postgres, e.g. the PGlite suites) the bucket rows and
+object policies are skipped and every table and RPC above still applies. On a project where these
+two files are simply missing, every promoted section says so instead of showing
+an empty dashboard (see 7.3).
 
 **Do not apply `20260911092650_growth_partner_referred_users_production.sql` or
 `20260911092959_bind_growth_partner_referrals_private_wrapper.sql` to a project
@@ -112,7 +165,8 @@ that only appear when the area is used (all reproduced on PGlite and pinned by
 ## 4. Make your account a Growth Partner
 
 The area denies every signed-in user without a `growth_partners` row
-(*"Growth Partners only"*). Two ways in:
+(*"Growth Partners only"*). Three ways in — with the enrollment migrations
+applied, option (c) is the one the product uses:
 
 **a. KYC review (the product flow).** The applicant signs up on
 `/growth-partner/login`, which calls `submit_growth_partner_application`. Then,
@@ -131,7 +185,15 @@ select public.review_growth_partner_application('<application id>', true, 'KYC v
 Approval creates the partner row with a valid unique referral code. Rejecting
 (`false`) leaves the applicant without access and lets them reapply.
 
-**b. Admin shortcut (no application needed).**
+**b. Self-service enrollment (applied by migration 20260922091000).** A
+signed-in account provisions **itself** — the login page does this
+automatically, the denial screens offer it as "Instantly Approve & Access", and
+`select public.ensure_my_growth_partner();` works from any signed-in SQL session
+that carries the user's JWT. It cannot name another account, and it will not
+reactivate a suspended one. With `20260922085236` (open enrollment) the signup
+form approves the applicant immediately.
+
+**c. Admin shortcut (no application needed).**
 
 ```sql
 select public.provision_growth_partner_by_email('you@example.com');
@@ -154,6 +216,15 @@ npm run verify:growth-partner -- .env
 ```
 
 Expected tail: `The Growth Partner area is wired end to end on this project.`
+
+The verifier checks the operational model too: the seven `partner_*` tables and
+one read probe per promoted section (each probe is a read, or a write the
+function itself refuses for a key that owns no partner row — the financial
+writers are never called, a health check must not be able to move money). On a
+project where `20260930000000_partner_portal_operations.sql` has not been
+applied this fails with `partner_earnings … not found` /
+`PGRST202` lines — the same reason the seven sections print the schema hint
+(7.3), now visible before a partner has to discover it.
 
 Backend-only regression checks (no live project needed — they run the real
 migrations on PGlite):
@@ -301,17 +372,175 @@ and a quick **Logout** button (sm+ screens). On phones the header is the
 hamburger menu, the logo and the partner avatar (the avatar opens the same
 profile dropdown, where Logout lives).
 
-The **notifications dropdown** shows what is real today: the recent-activity
-feed from `get_my_partner_dashboard` (referral added / website started /
-website completed, with masked refs). Empty and loading states are honest —
-there is no notifications backend yet, so there are no unread counts or
-badges to fake; the portal therefore reads the dashboard RPC on every section
-(it also feeds the page KPIs). Dropdowns close on outside click, Escape and
-after an action, and both are keyboard/AT-labelled (`aria-expanded`,
+The **notifications dropdown** is a peek at the recent-activity feed from
+`get_my_partner_dashboard` (referral added / website started / website
+completed, with masked refs) and nothing more — no invented counts, no unread
+badge the dashboard payload cannot back up. Its footer hands off to
+`/partner/notifications`, which is where the real notification rows, their
+unread count and mark-as-read live (7.3). The portal reads the dashboard RPC on
+every section (it also feeds the page KPIs). Dropdowns close on outside click,
+Escape and after an action, and both are keyboard/AT-labelled (`aria-expanded`,
 `aria-haspopup`, `role="menu"`).
 
 Tests: the Section 2 suites above cover the header too (header structure,
 profile menu, notifications panel, `shortPartnerId`, and the click flows).
+
+### 7.3 The operational sections — Earnings, Withdrawals, Marketing Materials, Partner Levels, Leaderboards, Notifications, Support
+
+These seven sidebar entries used to be inert placeholders. They are live
+routes now, at the paths the product asked for:
+
+| Section | Path | Aliases the router still answers |
+| --- | --- | --- |
+| Earnings | `/partner/earnings` | — |
+| Withdrawals | `/partner/withdrawals` | — |
+| Marketing Materials | `/partner/marketing` | `/partner/marketing-materials` |
+| Partner Levels | `/partner/levels` | `/partner/partner-levels` |
+| Leaderboards | `/partner/leaderboard` | `/partner/leaderboards` |
+| Notifications | `/partner/notifications` | — |
+| Support | `/partner/support` | — |
+
+Nothing is disabled and no "Soon" badge remains in the shell: every entry is an
+`<a href>` (so it can be copied, opened in a tab, or deep-linked), a plain left
+click is handed to the SPA router, and the current section is marked
+`aria-current="page"` in both the sidebar and the mobile drawer.
+`tests/partnerPortalShell.test.ts` pins menu ↔ URL ↔ content sync for all
+fourteen entries; `tests/dom/partnerPortalModulesBrowserFlow.test.ts` clicks
+through the pages in jsdom.
+
+**Data path.** Each page reads through `src/lib/partnerPortalOperations.ts`,
+which calls this app's own API first and falls back to PostgREST RPCs when the
+deploy has no `/api/partner/*`:
+
+| Method + path | RPC behind it |
+| --- | --- |
+| `GET /api/partner/earnings?limit&offset` | `get_my_partner_earnings` |
+| `POST /api/partner/payout-requests` | `request_my_partner_payout` |
+| `GET /api/partner/payout-requests?limit&offset` | `get_my_partner_payout_requests` |
+| `POST /api/partner/payout-requests/cancel` | `cancel_my_partner_payout_request` |
+| `GET /api/partner/levels` | `get_my_partner_levels` |
+| `GET /api/partner/leaderboard?limit` | `get_partner_leaderboard` |
+| `GET /api/partner/notifications?limit&type` | `get_my_partner_notifications` |
+| `POST /api/partner/notifications/read` | `mark_my_partner_notifications_read` |
+| `GET`/`POST /api/partner/notification-preferences` | `get_my_partner_notification_preferences` / `update_my_partner_notification_preferences` |
+| `GET /api/partner/marketing-assets?category` | `get_partner_marketing_assets` |
+| `GET /api/partner/marketing-assets/categories` | `get_partner_marketing_asset_categories` |
+| `GET /api/partner/marketing-assets/:id/download` | signed URL from the `partner-marketing-assets` bucket, after the id is checked against the caller's published list |
+| `GET /api/partner/support-tickets?limit&status` | `get_my_partner_support_tickets` |
+| `POST /api/partner/support-tickets` | `submit_my_partner_support_ticket` |
+
+The routes are the same code in `server.ts` and `api/index.ts`
+(`server/partnerPortalRoutes.ts`), they forward the caller's own bearer token,
+and they never accept a partner id: the SQL derives it from the session, so a
+partner cannot read another partner's wallet, tickets or notifications, and the
+API layer adds no privilege of its own. Input bounds are mirrored from the
+table checks (₹500 minimum payout, 2–120-character destination, 3–180
+subject, 10–5000 message, ≤100 ids per mark-read, limits clamped to 200/100)
+so a bad request is refused with the database's own copy rather than a
+500-level surprise. Failure mapping is part of the contract:
+`schema_not_applied` (501) when the migrations above are missing, 403 for a
+non-partner, 400 for a rule the SQL refused, 401 for a dead session, 502 when
+Postgres is unreachable — and the pages render those as an explanation with a
+Retry, never as a spinner or a zero.
+
+**A paid payout stays spent.** Ledger rows keep the status
+`available_for_withdrawal` after the desk pays them (nothing allocates a payout
+against particular rows), and both `get_my_partner_earnings()` and
+`request_my_partner_payout()` originally netted off only requests that were
+*still open* — so marking ₹1,500 paid put ₹1,500 back in the wallet and a second
+₹1,500 request sailed through the ceiling check: the same commission could be
+withdrawn repeatedly. `20260930000200` redefines both functions (same
+signatures, so grants and callers are untouched) to net off every payout request
+the desk has not cancelled or rejected, and adds `cleared_paise` — the gross
+past-clearance figure — so the Withdrawals hero can still say "₹1,250 cleared ·
+₹600 reserved by an open request" next to a ₹650 wallet without the page
+subtracting the reservation twice. `tests/partnerPortalSectionSql.test.ts`
+re-requests the paid money and expects `Withdrawal exceeds available balance`.
+
+**Marketing downloads are not public.** `partner-support` (created by
+`20260930000000`) and `partner-marketing-assets` (created by the 20260930000200
+follow-up, which existed as a column default but as no bucket) are both private,
+and neither carries a storage policy for `authenticated`: a download link is signed per request
+for exactly one file the caller is allowed to see (60 seconds), and only after
+the asset id appears in `get_partner_marketing_assets` for that partner.
+Without storage configured the route answers 503 `storage_unavailable` and the
+row says so inline.
+
+**The local gateway does not run this SQL — a dedicated suite does.**
+`LOCAL_GROWTH_CHAIN` (`server/localSupabase.ts`) deliberately stops at
+`20261006`: adding eight more `partner_*` tables would silently widen the
+Part 3 guards that enumerate which tables can hold partner/referral state, and
+those invariants belong to that phase, not to the portal. So
+`tests/partnerPortalSectionSql.test.ts` replays both migrations on PGlite
+against that same chain and asserts the contract the pages rely on — the ₹500
+floor, one open request at a time, cancel limited to the caller's own row,
+ticket bounds, own-row RLS, the leaderboard's ranks and the tier unlock rules.
+
+That means `npm run dev` with no Supabase project shows `PARTNER_SCHEMA_HINT` on
+all seven sections — the honest state for a project without the migrations,
+never a fake wallet. Against a real project, put the payout lifecycle through in
+the order the backend guarantees it:
+
+```sql
+-- 1. a cleared subscription payment earns 15% (worker / SQL Editor)
+select public.record_partner_subscription_commission('<partner_referrals.id>', 'inv-1001', 1000000, now());
+-- 2. after the 7-day clearance the row becomes withdrawable (service_role only)
+select public.release_partner_earnings(now() + interval '8 days');
+-- 3. the partner requests it on /partner/withdrawals — ₹500 floor, one at a time
+```
+
+Tests: `tests/partnerPortalOperations.test.ts` (transport priority, fallback
+rules, exact RPC argument names, normalizers, error translation, the ₹500 floor
+mirrored from the SQL), `tests/partnerPortalRoutesApi.test.ts` (every registered
+route: 401 before any parsing, 503 with no project, param binding, status
+mapping, no partner id in any path or body), and the jsdom flows in
+`tests/dom/partnerPortalModulesBrowserFlow.test.ts`.
+
+### 7.4 "Could not verify your Growth Partner access. Please try again."
+
+That card is `/partner/login`'s error state, and it is what the *verification*
+step prints when the backend read throws. Three different causes used to look
+identical; the page now separates them, and each has its own fix:
+
+| What the page shows | Cause | Fix |
+| --- | --- | --- |
+| "…database setup is missing on this project… must apply the Growth Partner migrations" | PostgREST answered `PGRST202` for `get_my_growth_partner` / `ensure_my_growth_partner` — the migration was never applied (or PostgREST's schema cache is stale) | apply the migrations below, then `notify pgrst, 'reload schema';` |
+| "Growth Partners only" **plus** the same "database setup is missing" notice | the verification read worked, but the *self-enrollment* RPC is missing: the account genuinely has no partner row yet and cannot provision itself | apply `20260922091000_direct_growth_partner_dashboard_access.sql` |
+| "Please try again." | a genuinely transient failure (network, 5xx, expired session) | retry; if it persists check the browser console for the RPC error |
+
+The enrollment pair, in order (each file is idempotent):
+
+```sql
+-- in the Supabase SQL Editor, or: supabase db push
+-- 1. supabase/migrations/20260922085236_enable_growth_partner_open_enrollment.sql
+-- 2. supabase/migrations/20260922091000_direct_growth_partner_dashboard_access.sql
+select public.ensure_my_growth_partner();   -- run as a signed-in user, not the SQL Editor
+```
+
+Confirm it is there before blaming the client:
+
+```bash
+npm run verify:growth-partner -- .env
+```
+
+`ensure_my_growth_partner` is one of the probes: it is reported as missing
+(`PGRST202`) when the migration was never applied, it is reported as refused
+when an anonymous caller tries it, and the script now also checks that the
+project host can be reached at all — an unreachable project is reported as a
+network problem instead of a schema problem.
+
+Notes:
+
+* `ensure_my_growth_partner()` takes **no arguments** — it acts on `auth.uid()`
+  only. There is no way to name another account from the browser, and it is
+  `SECURITY DEFINER` with a pinned `search_path`.
+* An existing suspended partner is **not** reactivated by it: `is_active = false`
+  stays false. Only an admin can lift a suspension
+  (`select public.provision_growth_partner('<auth uid>', null, true);`).
+* Open enrollment (`20260922085236`) is what makes the signup form approve
+  immediately; the manual KYC queue from §4 still works for projects that prefer
+  review-first, because a pending application is no longer a hard stop — the
+  denial screen offers "Become a Growth Partner" instead.
 
 ## Troubleshooting
 
@@ -321,7 +550,14 @@ profile menu, notifications panel, `shortPartnerId`, and the click flows).
 | "Sign in to open the Growth Partner area" | no session on `/growth-partner` | sign in (or use `/growth-partner/login`) |
 | "Growth Partners only" | signed in, but no `growth_partners` row | step 4 |
 | "Growth Partner access is paused" | `is_active = false` | re-provision with `p_active => true` |
+| "Could not verify your Growth Partner access. Please try again." | the verification/enrollment read threw — see 7.4 to tell a missing migration from a real outage | 7.4 |
+| "…database setup is missing on this project…" on `/partner/login` | `PGRST202` for `get_my_growth_partner` / `ensure_my_growth_partner` | 7.4: apply `20260922091000_direct_growth_partner_dashboard_access.sql`, then reload the schema cache |
 | `PGRST202` / "function … not found" in the verifier | a migration was never applied | step 3, in order |
+| "The asset library could not load" / any operational section says "the partner operations schema is not applied" | the portal migrations never installed: they used to be named `20260918…`/`20260919…`, so a file-name-order runner (`supabase db push`) applied them **before** `20260928`/`20260929` and they rolled back on `column "id" referenced in foreign key constraint does not exist` | they are renamed `20260930000000`–`20260930000400` (after every dependency), so `db push` now installs them. A project that already failed them: apply the four files in step 3 by hand, then `supabase migration repair --status applied <version>`. Guarded by `tests/migrationOrder.test.ts` |
+| Earnings show ₹0, notifications are empty or the Levels page renders nothing although the partner has data | a placeholder generation of the portal RPCs is live: `20261016000000_partner_portal_strict_role_check.sql` used to overwrite `get_my_partner_earnings` / `get_my_partner_levels` / `get_my_partner_notifications` outright | re-apply `20260930000000_partner_portal_operations.sql` and `20260930000200_partner_portal_section_reads.sql` (idempotent), or re-run the current `20261016000000_partner_portal_strict_role_check.sql`, which now only stands in where no implementation exists |
+| "Active Growth Partner required" (403) for a partner who is active | the row's `status` is `'active'` — the column default `20260911094853` writes, and what `provision_growth_partner()` leaves behind — while the portal used to accept only `'approved'` | apply the current `20260930000000_partner_portal_operations.sql`: `my_active_partner_id()` now accepts `approved` and `active`, refuses `pending`/`rejected`/`suspended`, and keeps `is_active` as the admin switch |
+| A withdrawal the API refused (e.g. "Minimum withdrawal is ₹500") appears to have been created | the client data layer replaced a JSON refusal from `/api/partner/*` with its fabricated demo fallback | fixed on this branch (`callPartnerOperation` surfaces refusals; only an absent proxy falls through to the RPC), pinned by `tests/partnerPortalOperations.test.ts` |
+| Marketing download says storage is not configured (503) | no `partner-marketing-assets` bucket / no service-role storage credentials | apply the portal migration and set `SUPABASE_SERVICE_ROLE_KEY`; locally this refusal is expected |
 | "Could not load the Growth Partner area" | RPC error (see the message) | check the verifier output for the failing function |
 
 ## Known, intentional gaps
@@ -950,4 +1186,29 @@ required. No production migration or data modification has been performed.
 
 ### Sections 40–41 — final acceptance and scope
 
-Run `npm run test:partner:acceptance` for the integrated local 15-step journey, or `npm run test:partner` for all 364 partner-related tests. Evidence and remaining production/browser checks: `GROWTH_PARTNER_FINAL_ACCEPTANCE.md`. Financial/payout/ranking modules remain out of scope; no new migration was introduced for this acceptance work.
+Run `npm run test:partner:acceptance` for the integrated local 15-step journey, or `npm run test:partner` for every partner-related suite (its test count moves as coverage is added, so it is deliberately not quoted here). Evidence and remaining production/browser checks: `GROWTH_PARTNER_FINAL_ACCEPTANCE.md`. Financial/payout/ranking modules remain out of scope; no new migration was introduced for this acceptance work.
+
+### Section 42 — the seven planned modules became live
+
+The seven sidebar entries listed in 7.3 are no longer placeholders: the shell's
+planned-slot registry and its disabled/`Soon` rendering were deleted, each
+section got a real page under `src/components/partner/`, a real path in
+`src/lib/router.ts`, and a real read/write path
+(`src/lib/partnerPortalOperations.ts` → `/api/partner/*` → the section RPCs).
+`20260930000200_partner_portal_section_reads.sql` is the one new migration this
+needed; like its predecessor it has **not** been applied to any project by these
+code changes — applying migrations stays an operator step (§3). No production
+data was modified.
+
+## Referral integrity repair
+
+After the existing referral lookup, event-ledger and admin migrations, apply
+`supabase/migrations/20261102000000_restore_referral_integrity.sql` as a whole.
+It records the real `signup_started` milestone once, rejects expired/consumed,
+rotated or banned-partner capabilities, and makes idempotent provisioning return
+the codes actually stored in `growth_partners`. It does not rotate codes,
+backfill invented milestones, create tables or broaden client write permissions.
+
+The local gateway includes this migration. Use Node 22 (`nvm use`) and run
+`npm test`, `npm run test:dom`, `npm run typecheck` and `npm run build` before
+shipping. The deploy guard runs the complete backend/migration and DOM suites.

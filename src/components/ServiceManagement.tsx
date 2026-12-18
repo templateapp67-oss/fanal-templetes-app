@@ -1,4 +1,6 @@
-import React, { useState } from 'react';
+import { getTemplateById } from '../data/templates';
+import { ContentImageField } from './ContentImageField';
+import React, { useRef, useState } from 'react';
 import { SalonService, SalonProfile } from '../types';
 import { 
   Plus, 
@@ -9,11 +11,12 @@ import {
   Check, 
   X, 
   Search, 
-  Eye, 
-  EyeOff, 
-  Tag, 
-  CheckCircle2, 
+  Eye,
+  EyeOff,
+  Tag,
+  CheckCircle2,
   AlertCircle,
+  Loader2,
   TrendingUp,
   Layers,
   HelpCircle,
@@ -38,6 +41,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { GuestModeBanner } from './GuestModeBanner';
+import type { SalonPersistResult, SalonEditorStatePatch } from '../lib/autoSave';
 
 export const ICON_LIBRARY = [
   { name: 'Scissors', component: Scissors, label: 'Haircut & Trim' },
@@ -66,10 +70,17 @@ export const getServiceIcon = (iconName: string) => {
 };
 
 interface ServiceManagementProps {
+  templateId?: SalonProfile['businessType'];
   services: SalonService[];
   setServices: React.Dispatch<React.SetStateAction<SalonService[]>>;
   primaryAccentColor: string;
   profile?: SalonProfile;
+  /**
+   * PHASE 11: the real save pipeline. A "Saved" claim is only made after it
+   * resolves `published`/`localDraft`; on failure the local state is retained
+   * and a retry is offered (the exact server error stays in the console).
+   */
+  onPersistChange?: (message: string, overrides?: SalonEditorStatePatch) => Promise<SalonPersistResult>;
   onNavigateToPreview?: () => void;
   isAuthenticated?: boolean;
   onRequireAuth?: (mode?: 'login' | 'signup') => void;
@@ -93,6 +104,8 @@ export const ServiceManagement: React.FC<ServiceManagementProps> = ({
   setServices,
   primaryAccentColor,
   profile,
+  templateId,
+  onPersistChange,
   onNavigateToPreview,
   isAuthenticated = true,
   onRequireAuth,
@@ -109,11 +122,24 @@ export const ServiceManagement: React.FC<ServiceManagementProps> = ({
   const [formCustomCategory, setFormCustomCategory] = useState<string>('');
   const [formDuration, setFormDuration] = useState<number>(45);
   const [formPrice, setFormPrice] = useState<number>(650);
+  const [formImage, setFormImage] = useState('');
   const [formDescription, setFormDescription] = useState<string>('');
   const [formPopular, setFormPopular] = useState<boolean>(false);
+  const [formGender, setFormGender] = useState<SalonService['gender']>('All genders');
   const [formShowDuration, setFormShowDuration] = useState<boolean>(true);
   const [formIcon, setFormIcon] = useState<string>('Scissors');
   const [formError, setFormError] = useState<string>('');
+  const [isGeneratingDescription, setIsGeneratingDescription] = useState(false);
+  // PHASE 11: real-save state. The submit button shows "Saving…" while the
+  // pipeline runs; on failure the change is retained (local state) and the
+  // banner below offers an actionable retry. No success claim is made until
+  // the cloud (or service-role API) actually accepts the state.
+  const [formSaving, setFormSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  // Keep the identity across failed creates; retries must upsert the same item.
+  const pendingServiceId = useRef<string | null>(null);
+  const saveInFlight = useRef(false);
 
   // Extract all distinct categories
   const allCategories = ['All', ...Array.from(new Set(services.map((s) => s.category || 'General')))];
@@ -128,17 +154,22 @@ export const ServiceManagement: React.FC<ServiceManagementProps> = ({
       onRequireAuth?.('login');
       return;
     }
+    pendingServiceId.current = null;
+    setSaveError('');
     setEditingServiceId(null);
     setFormName('');
     setFormCategory('Precision Cuts');
     setFormCustomCategory('');
     setFormDuration(45);
+    setFormGender('All genders');
     setFormPrice(650);
     setFormDescription('');
+    setFormImage('');
     setFormPopular(false);
     setFormShowDuration(true);
     setFormIcon('Scissors');
     setFormError('');
+    setShowAdvanced(false);
     setIsModalOpen(true);
   };
 
@@ -147,7 +178,10 @@ export const ServiceManagement: React.FC<ServiceManagementProps> = ({
       onRequireAuth?.('login');
       return;
     }
+    pendingServiceId.current = null;
+    setSaveError('');
     setEditingServiceId(srv.id);
+    setShowAdvanced(true);
     setFormName(srv.name);
     if (COMMON_CATEGORIES.includes(srv.category)) {
       setFormCategory(srv.category);
@@ -157,8 +191,10 @@ export const ServiceManagement: React.FC<ServiceManagementProps> = ({
       setFormCustomCategory(srv.category);
     }
     setFormDuration(srv.durationMinutes || 45);
+    setFormGender(srv.gender || 'All genders');
     setFormPrice(srv.price || 0);
     setFormDescription(srv.description || '');
+    setFormImage(srv.imageUrl || '');
     setFormPopular(!!srv.popular);
     setFormShowDuration(srv.showDuration !== false);
     setFormIcon(srv.icon || 'Scissors');
@@ -166,8 +202,19 @@ export const ServiceManagement: React.FC<ServiceManagementProps> = ({
     setIsModalOpen(true);
   };
 
-  const handleSaveService = (e: React.FormEvent) => {
+  const handleGenerateDescription = async () => {
+    if (!formName.trim()) { setFormError('Enter a service name first to generate its description.'); return; }
+    setIsGeneratingDescription(true);
+    try {
+      const response = await fetch('/api/generate-service-description', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ serviceName: formName, category: formCategory === 'custom' ? formCustomCategory : formCategory }) });
+      if (response.ok) { const data = await response.json(); setFormDescription(data.description || ''); }
+    } catch { /* keep the editor usable if AI is unavailable */ }
+    setIsGeneratingDescription(false);
+  };
+
+  const handleSaveService = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saveInFlight.current) return;
     if (!isAuthenticated) {
       onRequireAuth?.('login');
       return;
@@ -176,12 +223,12 @@ export const ServiceManagement: React.FC<ServiceManagementProps> = ({
       setFormError('Service name is required.');
       return;
     }
-    if (formPrice < 0) {
+    if (!Number.isFinite(formPrice) || formPrice < 0) {
       setFormError('Price must be 0 or greater.');
       return;
     }
-    if (formDuration <= 0) {
-      setFormError('Duration must be greater than 0 minutes.');
+    if (!Number.isInteger(formDuration) || formDuration <= 0) {
+      setFormError('Duration must be a positive whole number of minutes.');
       return;
     }
 
@@ -189,54 +236,128 @@ export const ServiceManagement: React.FC<ServiceManagementProps> = ({
       ? (formCustomCategory.trim() || 'General')
       : formCategory;
 
+    let nextServices: SalonService[];
+    let message: string;
     if (editingServiceId) {
       // Edit existing
-      setServices((prev) =>
-        prev.map((s) =>
-          s.id === editingServiceId
-            ? {
-                ...s,
-                name: formName.trim(),
-                category: finalCategory,
-                durationMinutes: Number(formDuration),
-                price: Number(formPrice),
-                description: formDescription.trim(),
-                popular: formPopular,
-                showDuration: formShowDuration,
-                icon: formIcon,
-              }
-            : s
-        )
+      nextServices = services.map((s) =>
+        s.id === editingServiceId
+          ? {
+              ...s,
+              name: formName.trim(),
+              category: finalCategory,
+              durationMinutes: Number(formDuration),
+              price: Number(formPrice),
+              originalPrice: s.originalPrice != null && s.originalPrice >= Number(formPrice) ? s.originalPrice : undefined,
+              description: formDescription.trim(),
+              imageUrl: formImage,
+              popular: formPopular,
+              showDuration: formShowDuration,
+              gender: formGender,
+              icon: formIcon,
+            }
+          : s
       );
-      showToast(`Updated "${formName.trim()}" successfully.`);
+      message = `Updated "${formName.trim()}" successfully.`;
     } else {
       // Add new
       const newService: SalonService = {
-        id: `srv-${Date.now()}`,
+        id: pendingServiceId.current ?? crypto.randomUUID(),
         name: formName.trim(),
         category: finalCategory,
         durationMinutes: Number(formDuration),
         price: Number(formPrice),
         description: formDescription.trim(),
+        imageUrl: formImage,
         icon: formIcon,
         popular: formPopular,
         showDuration: formShowDuration,
+              gender: formGender,
       };
-      setServices((prev) => [newService, ...prev]);
-      showToast(`Added new service "${formName.trim()}" to menu.`);
+      pendingServiceId.current = newService.id;
+      nextServices = [newService, ...services.filter(s => s.id !== newService.id)];
+      message = `Added new service "${newService.name}" to menu.`;
     }
 
-    setIsModalOpen(false);
+    // The local (React state) update is applied immediately so the UI never
+    // loses the edit…
+    setServices(nextServices);
+
+    // …but "saved" is only claimed after the REAL persistence pipeline
+    // confirms it (Phase 11). A successful state update is not a successful
+    // cloud save: on failure the modal stays open with a retry, the change is
+    // retained in state, and the exact server error stays in the console
+    // ([SAVE ERROR]). The success toast below is emitted by the save engine
+    // itself, with `message`, only after the cloud accepts the state.
+    if (!onPersistChange) {
+      // No pipeline wired (defensive): state is updated and auto-save picks
+      // it up — but we must not claim a save that was never requested.
+      setIsModalOpen(false);
+      return;
+    }
+    saveInFlight.current = true;
+    setFormSaving(true);
+    setSaveError('');
+    try {
+      const result = await onPersistChange(message, { services: nextServices });
+      if (result.published || result.localDraft) {
+        setIsModalOpen(false);
+      } else {
+        setSaveError(
+          result.error ? `Save failed: ${result.error}` : 'Save failed — the service change is kept on this device. Retry the save when the connection is back (exact error in the browser console).'
+        );
+      }
+    } catch (err) {
+      console.error('[ServiceManagement] Unexpected error during service save:', err);
+      setSaveError('Save failed — the service change is kept on this device. Please retry (exact error in the browser console).');
+    } finally {
+      saveInFlight.current = false;
+      setFormSaving(false);
+    }
   };
 
-  const handleDelete = (id: string, name: string) => {
+  const handleDelete = async (id: string, name: string) => {
     if (!isAuthenticated) {
       onRequireAuth?.('login');
       return;
     }
-    if (window.confirm(`Are you sure you want to remove "${name}" from your service catalog?`)) {
-      setServices((prev) => prev.filter((s) => s.id !== id));
-      showToast(`Deleted service "${name}".`);
+    if (!window.confirm(`Are you sure you want to remove "${name}" from your service catalog?`)) return;
+    // Remove locally first (the unsaved UI state is retained if the cloud
+    // write fails — the retry re-sends the same snapshot)…
+    const nextServices = services.filter((s) => s.id !== id);
+    setServices(nextServices);
+    if (!onPersistChange) return; // defensive: auto-save reports, we claim nothing
+    const result = await onPersistChange(`Deleted service "${name}".`, { services: nextServices });
+    if (result.published || result.localDraft) {
+      setSaveError('');
+    } else {
+      setSaveError(
+        `Saving the deletion of "${name}" failed — the change is kept on this device. Retry when the connection is back (exact error in the browser console).`
+      );
+    }
+  };
+
+  // PHASE 11: actionable retry after a failed save — re-runs the real
+  // pipeline with the current (retained) state; the success/error toast is
+  // emitted by the engine, never by this component.
+  const retryPersist = async () => {
+    if (!onPersistChange || saveInFlight.current) return;
+    setSaveError('');
+    saveInFlight.current = true;
+    setFormSaving(true);
+    try {
+      const result = await onPersistChange('Retrying save of service changes.', { services });
+      if (!(result.published || result.localDraft)) {
+        setSaveError(result.error ? `Save failed: ${result.error}` : 'Save failed again — the changes are still kept on this device (exact error in the browser console).');
+      } else {
+        setIsModalOpen(false);
+      }
+    } catch (err) {
+      console.error('[ServiceManagement] Retry failed:', err);
+      setSaveError('Save failed again — your changes are retained. Please retry.');
+    } finally {
+      saveInFlight.current = false;
+      setFormSaving(false);
     }
   };
 
@@ -311,6 +432,43 @@ export const ServiceManagement: React.FC<ServiceManagementProps> = ({
         )}
       </AnimatePresence>
 
+      {/* PHASE 11: failed-save banner — the change is retained in state and a
+          real retry is offered; the engine already showed the summarized
+          server error in a toast and logged it as [SAVE ERROR]. */}
+      {saveError && (
+        <div
+          role="alert"
+          className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-bold text-rose-700"
+        >
+          <span className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-rose-500" />
+            <span>{saveError}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => void retryPersist()}
+            disabled={formSaving}
+            className="self-start sm:self-auto rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-rose-700 hover:bg-rose-100 transition-colors cursor-pointer disabled:opacity-60"
+          >
+            {formSaving ? 'Saving…' : 'Retry save'}
+          </button>
+        </div>
+      )}
+
+      {services.length === 0 && getTemplateById(templateId || profile?.businessType) && <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm">
+        <p className="mb-3">Start with five category-specific services, then edit images, descriptions, prices and durations.</p>
+        <button type="button" className="rounded-lg bg-rose-700 px-4 py-2 font-bold text-white" onClick={async () => {
+          if (!isAuthenticated) { onRequireAuth?.('login'); return; }
+          const next = getTemplateById(templateId || profile?.businessType)!.defaultData.services.map(s => ({ ...s }));
+          setServices(next);
+          if (onPersistChange) {
+            try {
+              const result = await onPersistChange('Template services added.', { services: next });
+              if (!result.published && !result.localDraft) setSaveError('Could not save template services. Your changes are retained; retry save.');
+            } catch { setSaveError('Could not save template services. Your changes are retained; retry save.'); }
+          }
+        }}>Add 5 template services</button>
+      </div>}
       {/* HEADER SECTION & SUMMARY CARDS */}
       <div className="bg-white border border-gray-200 rounded-2xl p-6 shadow-xs flex flex-col gap-5">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-gray-100 pb-5">
@@ -499,10 +657,11 @@ export const ServiceManagement: React.FC<ServiceManagementProps> = ({
                             <h4 className="font-extrabold text-sm text-slate-900">{srv.name}</h4>
                             {srv.popular && (
                               <span 
-                                className="text-[10px] font-mono font-extrabold px-2 py-0.5 rounded-md shadow-2xs border border-white/20"
+                                className="text-[10px] font-mono font-extrabold px-2.5 py-0.5 rounded-full shadow-xs border border-white/20 uppercase tracking-wider inline-flex items-center gap-1"
                                 style={{ backgroundColor: primaryAccentColor, color: 'var(--accent-text-color, #ffffff)' }}
                               >
-                                POPULAR
+                                <Sparkles className="w-2.5 h-2.5 shrink-0" />
+                                <span>POPULAR</span>
                               </span>
                             )}
                           </div>
@@ -520,14 +679,15 @@ export const ServiceManagement: React.FC<ServiceManagementProps> = ({
                       </div>
                     </div>
 
-                    {/* Description */}
+                    <ContentImageField label="Service image" value={formImage} onChange={setFormImage} />
+                {/* Description */}
                     {srv.description && (
                       <p className="text-xs text-gray-600 mt-2 leading-relaxed line-clamp-2">
                         {srv.description}
                       </p>
                     )}
 
-                    {/* Duration Display Status Pill & Public Toggle */}
+                    {/* Duration Display & Visual Toggle Switch */}
                     <div className="mt-3 pt-3 border-t border-gray-100 flex items-center justify-between flex-wrap gap-2 text-xs">
                       <div className="flex items-center gap-1.5">
                         <span className="flex items-center gap-1 font-mono text-gray-600 font-medium text-xs bg-gray-50 border border-gray-200 px-2 py-1 rounded-lg">
@@ -546,44 +706,17 @@ export const ServiceManagement: React.FC<ServiceManagementProps> = ({
                           {isDurationVisible ? (
                             <>
                               <Eye className="w-3 h-3 text-emerald-600" />
-                              <span>Visible on Website</span>
+                              <span>Visible</span>
                             </>
                           ) : (
                             <>
                               <EyeOff className="w-3 h-3 text-amber-600" />
-                              <span>Hidden on Website</span>
+                              <span>Hidden</span>
                             </>
                           )}
                         </span>
                       </div>
 
-                      {/* Quick Inline Show Duration Toggle Button */}
-                      <button
-                        type="button"
-                        onClick={(e) => handleToggleShowDuration(srv.id, e)}
-                        className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg border transition-colors flex items-center gap-1 cursor-pointer ${
-                          isDurationVisible
-                            ? 'border-gray-200 hover:bg-amber-50 hover:text-amber-800 hover:border-amber-300 text-gray-600'
-                            : 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                        }`}
-                        title={
-                          isDurationVisible
-                            ? 'Click to hide duration from the public website menu'
-                            : 'Click to show duration on the public website menu'
-                        }
-                      >
-                        {isDurationVisible ? (
-                          <>
-                            <EyeOff className="w-3 h-3" />
-                            <span>Hide Duration</span>
-                          </>
-                        ) : (
-                          <>
-                            <Eye className="w-3 h-3" />
-                            <span>Show Duration</span>
-                          </>
-                        )}
-                      </button>
                     </div>
                   </div>
 
@@ -636,7 +769,7 @@ export const ServiceManagement: React.FC<ServiceManagementProps> = ({
               initial={{ opacity: 0, scale: 0.95, y: 15 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 15 }}
-              className="bg-white rounded-2xl shadow-2xl border border-gray-200 w-full max-w-lg max-h-[92vh] flex flex-col overflow-hidden text-gray-800"
+              className="bg-white rounded-2xl shadow-2xl border border-gray-200 w-full max-w-lg max-h-[92dvh] flex flex-col overflow-hidden text-gray-800"
             >
               {/* Modal Header */}
               <div className="p-4 sm:p-5 border-b border-gray-100 flex items-center justify-between shrink-0 bg-gray-50/70">
@@ -667,11 +800,20 @@ export const ServiceManagement: React.FC<ServiceManagementProps> = ({
               </div>
 
               {/* Modal Body / Form */}
-              <form onSubmit={handleSaveService} className="p-5 flex flex-col gap-4 overflow-y-auto max-h-[75vh]">
+              <form onSubmit={handleSaveService} className="p-5 flex flex-col gap-4 overflow-y-auto max-h-[75dvh]">
                 {formError && (
                   <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
                     <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
                     <span>{formError}</span>
+                  </div>
+                )}
+                {/* PHASE 11: a failed cloud save keeps the form open (the edit
+                    is retained) with an actionable retry — resubmitting the
+                    form re-runs the real save pipeline. */}
+                {saveError && !formError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2" role="alert">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
+                    <span>{saveError} You can submit this form again to retry.</span>
                   </div>
                 )}
 
@@ -690,6 +832,7 @@ export const ServiceManagement: React.FC<ServiceManagementProps> = ({
                   />
                 </div>
 
+                {showAdvanced && <>
                 {/* Category Selection */}
                 <div>
                   <label className="block text-xs font-bold text-gray-700 mb-1">
@@ -750,6 +893,7 @@ export const ServiceManagement: React.FC<ServiceManagementProps> = ({
                   </div>
                 </div>
 
+                </>}
                 {/* Price & Duration Row */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
@@ -793,11 +937,26 @@ export const ServiceManagement: React.FC<ServiceManagementProps> = ({
                   </div>
                 </div>
 
+                <label className="block text-xs font-bold text-gray-700">Gender / service type<select value={formGender} onChange={e=>setFormGender(e.target.value as SalonService['gender'])} className="block w-full mt-1 min-h-11 rounded-xl border p-2">{['All genders','Women','Men','Kids'].map(g=><option key={g}>{g}</option>)}</select></label>
+                <button
+                  type="button"
+                  onClick={() => setShowAdvanced((value) => !value)}
+                  className="w-full rounded-xl border border-dashed border-slate-300 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                >
+                  {showAdvanced ? 'Hide optional details' : 'Add category, image, description & display options'}
+                </button>
+
+                {showAdvanced && <>
+                <ContentImageField label="Service image" value={formImage} onChange={setFormImage} />
                 {/* Description */}
                 <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">
-                    Service Description
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-bold text-gray-700">Service Description</label>
+                    <button type="button" onClick={handleGenerateDescription} disabled={isGeneratingDescription} className="text-[11px] font-bold text-purple-700 hover:text-purple-900 disabled:opacity-50 flex items-center gap-1">
+                      <Sparkles className={`w-3.5 h-3.5 ${isGeneratingDescription ? 'animate-spin' : ''}`} />
+                      {isGeneratingDescription ? 'Writing...' : 'AI write 1–2 lines'}
+                    </button>
+                  </div>
                   <textarea
                     rows={3}
                     value={formDescription}
@@ -881,6 +1040,7 @@ export const ServiceManagement: React.FC<ServiceManagementProps> = ({
                     <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-purple-600"></div>
                   </label>
                 </div>
+                </>}
 
                 {/* Form Buttons */}
                 <div className="pt-2 flex items-center justify-end gap-2 border-t border-gray-100">
@@ -894,11 +1054,12 @@ export const ServiceManagement: React.FC<ServiceManagementProps> = ({
 
                   <button
                     type="submit"
-                    className="px-5 py-2 rounded-xl text-xs font-bold text-white flex items-center gap-1.5 transition-transform active:scale-95 cursor-pointer shadow-xs hover:opacity-95"
+                    disabled={formSaving}
+                    className="px-5 py-2 rounded-xl text-xs font-bold text-white flex items-center gap-1.5 transition-transform active:scale-95 cursor-pointer shadow-xs hover:opacity-95 disabled:opacity-60 disabled:cursor-not-allowed"
                     style={{ backgroundColor: primaryAccentColor }}
                   >
-                    <Check className="w-3.5 h-3.5" />
-                    <span>{editingServiceId ? 'Save Changes' : 'Create Service'}</span>
+                    {formSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                    <span>{formSaving ? 'Saving…' : editingServiceId ? 'Save Changes' : 'Create Service'}</span>
                   </button>
                 </div>
               </form>

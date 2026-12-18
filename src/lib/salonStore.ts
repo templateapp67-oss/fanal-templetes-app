@@ -5,10 +5,12 @@ import {
   BusinessTypeId,
   LoyaltyConfig,
 } from '../types';
-import { CATEGORY_TEMPLATES } from '../categoryTemplates';
+import { getTemplateConfig } from '../data/templates';
 import { DEFAULT_CATEGORY_ACCENTS, AccentPaletteKey } from '../themeAccents';
 import { DEFAULT_LOYALTY_CONFIG } from '../loyaltyData';
 import { safeWriteLocalStorage, LocalStorageWriteResult } from './autoSave';
+import { getPublicWebsiteUrl } from './publicSiteUrl';
+import { REQUIRED_ADVANCE_PERCENT } from './advanceDeposit';
 
 // ============================================================================
 // Central persistent salon state.
@@ -44,33 +46,30 @@ export function slugifySalonName(name: string): string {
 
 /** Build the public (white-label) site URL from a profile. */
 export function getSiteUrl(profile: SalonProfile, publishedOrigin?: string): string {
+  // An owner-configured custom domain is already production — keep it verbatim.
   if (profile.customDomain) {
     return `https://${profile.customDomain}`;
   }
+  // The saved published slug is the single source of truth for which site opens.
   const sub = profile.subdomain || slugifySalonName(profile.businessName);
 
-  // Share the published deployment, not the editor's temporary preview origin.
-  if (publishedOrigin) {
-    const url = new URL('/', publishedOrigin);
-    url.searchParams.set('site', sub);
-    return url.toString();
-  }
-
   if (typeof window !== 'undefined') {
-    const origin = window.location.origin;
     const host = window.location.hostname;
-    // If running under official nexora.in production domain:
+    // Official nexora.in production keeps its white-label subdomain format.
     if (host.endsWith('nexora.in') && !host.startsWith('localhost')) {
       return `https://${sub}.nexora.in`;
     }
-    // For Vercel deployments, preview hosts, sandbox, localhost:
-    return `${origin}/?site=${sub}`;
   }
 
-  return `https://${sub}.nexora.in`;
+  // Everything else goes through the canonical helper: preview origins
+  // (Cloud Run, localhost, sandboxes, preview deployments) fall back to the
+  // stable production origin, so a copied link never depends on where the
+  // owner happened to be editing. `publishedOrigin`, when given, is sanitized
+  // the same way instead of being trusted blindly.
+  return getPublicWebsiteUrl(sub, publishedOrigin);
 }
 
-/** Get the official subdomain format URL (e.g. https://arts-by-uma.nexora.in). */
+/** Get the official subdomain format URL (e.g. https://mysalon.nexora.in). */
 export function getSubdomainUrl(profile: SalonProfile): string {
   if (profile.customDomain) {
     return `https://${profile.customDomain}`;
@@ -96,10 +95,27 @@ export interface AuthenticatedProfileState {
 
 const AUTH_PROFILE_STORAGE_KEY = 'nexora_auth_profile_state';
 
-export function getStoredAuthenticatedProfile(): AuthenticatedProfileState | null {
+/**
+ * Scoped storage key for tenant salon state:
+ * `nexora:salon:${userId}:${salonId}`
+ */
+export function getScopedSalonStateKey(userId: string, salonId?: string | null): string {
+  const sid = salonId || 'default';
+  return `nexora:salon:${userId}:${sid}`;
+}
+
+export function getScopedAuthProfileKey(userId: string): string {
+  return `nexora:auth_profile:${userId}`;
+}
+
+export function getStoredAuthenticatedProfile(userId?: string | null): AuthenticatedProfileState | null {
   try {
-    if (typeof window === 'undefined') return null;
-    const raw = localStorage.getItem(AUTH_PROFILE_STORAGE_KEY);
+    if (typeof window === 'undefined' || !userId) return null;
+    const key = getScopedAuthProfileKey(userId);
+    let raw = localStorage.getItem(key);
+    if (!raw) {
+      raw = localStorage.getItem(`${AUTH_PROFILE_STORAGE_KEY}_${userId}`);
+    }
     if (!raw) return null;
     return JSON.parse(raw);
   } catch {
@@ -107,16 +123,20 @@ export function getStoredAuthenticatedProfile(): AuthenticatedProfileState | nul
   }
 }
 
-export function setStoredAuthenticatedProfile(profile: Partial<AuthenticatedProfileState> | null) {
+export function setStoredAuthenticatedProfile(profile: Partial<AuthenticatedProfileState> | null, userId?: string | null) {
   try {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || !userId) return;
+    const key = getScopedAuthProfileKey(userId);
     if (!profile) {
-      localStorage.removeItem(AUTH_PROFILE_STORAGE_KEY);
+      localStorage.removeItem(key);
+      localStorage.removeItem(`${AUTH_PROFILE_STORAGE_KEY}_${userId}`);
       return;
     }
-    const current = getStoredAuthenticatedProfile() || {};
+    const current = getStoredAuthenticatedProfile(userId) || {};
     const merged = { ...current, ...profile };
-    localStorage.setItem(AUTH_PROFILE_STORAGE_KEY, JSON.stringify(merged));
+    localStorage.setItem(key, JSON.stringify(merged));
+    localStorage.setItem(`${AUTH_PROFILE_STORAGE_KEY}_${userId}`, JSON.stringify(merged));
+    // NEVER write to un-scoped AUTH_PROFILE_STORAGE_KEY
   } catch {
     // ignore quota/storage issues
   }
@@ -134,10 +154,10 @@ export function mergeTemplatePreservingUserData(
   prevTmplId?: BusinessTypeId,
   authProfileOverride?: Partial<AuthenticatedProfileState> | null
 ): SalonProfile {
-  const tmpl = CATEGORY_TEMPLATES[nextTmplId];
+  const tmpl = getTemplateConfig(nextTmplId);
   if (!tmpl) return prev;
 
-  const prevTmpl = prevTmplId ? CATEGORY_TEMPLATES[prevTmplId] : undefined;
+  const prevTmpl = getTemplateConfig(prevTmplId);
   const auth = authProfileOverride || getStoredAuthenticatedProfile();
 
   // A value is "customised" when the current value is non-empty AND differs
@@ -186,19 +206,22 @@ export function mergeTemplatePreservingUserData(
   const resolvedOwnerName =
     keepIfCustomized(prev.ownerName, prevTmpl?.ownerName) ||
     authOwnerName ||
-    (prev.ownerName && prev.ownerName !== prevTmpl?.ownerName ? prev.ownerName : tmpl.ownerName);
+    prev.ownerName?.trim() ||
+    '';
 
   // Address:
   const resolvedAddress =
     keepIfCustomized(prev.address, prevTmpl?.defaultAddress) ||
     authAddress ||
+    prev.address?.trim() ||
     tmpl.defaultAddress;
 
   // WhatsApp:
   const resolvedWhatsapp =
     keepIfCustomized(prev.whatsapp, prevTmpl?.whatsapp) ||
     authPhone ||
-    tmpl.whatsapp;
+    prev.whatsapp?.trim() ||
+    '';
 
   const nextProfile: SalonProfile = {
     ...prev,
@@ -210,28 +233,30 @@ export function mergeTemplatePreservingUserData(
     businessName: resolvedBusinessName,
     ownerName: resolvedOwnerName,
     ownerRole:
-      keepIfCustomized(prev.ownerRole, prevTmpl?.ownerRole) || tmpl.ownerRole,
+      keepIfCustomized(prev.ownerRole, prevTmpl?.ownerRole) || prev.ownerRole?.trim() || tmpl.ownerRole,
     phone: resolvedPhone,
     whatsapp: resolvedWhatsapp,
     tagline:
-      keepIfCustomized(prev.tagline, prevTmpl?.tagline) || tmpl.tagline,
-    about: keepIfCustomized(prev.about, prevTmpl?.about) || tmpl.about,
+      keepIfCustomized(prev.tagline, prevTmpl?.tagline) || prev.tagline?.trim() || tmpl.tagline,
+    about: keepIfCustomized(prev.about, prevTmpl?.about) || prev.about?.trim() || tmpl.about,
     address: resolvedAddress,
     city: resolvedCity,
     postalCode:
       keepIfCustomized(prev.postalCode, prevTmpl?.defaultPostalCode) ||
       auth?.postalCode ||
+      prev.postalCode?.trim() ||
       tmpl.defaultPostalCode,
     instagramHandle:
       keepIfCustomized(prev.instagramHandle, prevTmpl?.instagramHandle) ||
+      prev.instagramHandle?.trim() ||
       tmpl.instagramHandle,
-    ownerPhotoUrl: wasCustomized(prev.ownerPhotoUrl, prevTmpl?.ownerPhotoUrl)
+    ownerPhotoUrl: prev.ownerPhotoUrl?.trim()
       ? prev.ownerPhotoUrl
-      : tmpl.ownerPhotoUrl,
+      : (tmpl.ownerPhotoUrl || '/nexora-salonos-logo.png'),
     coverImageUrl:
-      prev.coverImageUrl?.startsWith('data:') || prev.coverImageUrl === prevTmpl?.coverImageUrl
+      prev.coverImageUrl?.trim() && prev.coverImageUrl !== prevTmpl?.coverImageUrl
         ? prev.coverImageUrl
-        : tmpl.coverImageUrl,
+        : (tmpl.coverImageUrl || prev.coverImageUrl || ''),
     subdomain: slugifySalonName(resolvedBusinessName),
   };
 
@@ -245,7 +270,7 @@ export function areServicesCustomized(
 ): boolean {
   if (!services.length) return false;
   if (!prevTmplId) return true;
-  const prevDefault = CATEGORY_TEMPLATES[prevTmplId]?.services;
+  const prevDefault = getTemplateConfig(prevTmplId)?.services;
   if (!prevDefault) return true;
   if (services.length !== prevDefault.length) return true;
   // Same ids, same lengths -> effectively the template defaults
@@ -261,7 +286,7 @@ export function areStylistsCustomized(
 ): boolean {
   if (!stylists.length) return false;
   if (!prevTmplId) return true;
-  const prevDefault = CATEGORY_TEMPLATES[prevTmplId]?.stylists;
+  const prevDefault = getTemplateConfig(prevTmplId)?.stylists;
   if (!prevDefault) return true;
   if (stylists.length !== prevDefault.length) return true;
   const prevIds = prevDefault.map((s) => s.id).sort().join(',');
@@ -276,7 +301,7 @@ export function mergeTemplateServices(
   prevTmplId?: BusinessTypeId
 ): SalonService[] {
   if (areServicesCustomized(services, prevTmplId)) return services;
-  return CATEGORY_TEMPLATES[nextTmplId]?.services || services;
+  return getTemplateConfig(nextTmplId)?.services || services;
 }
 
 export function mergeTemplateStylists(
@@ -285,76 +310,237 @@ export function mergeTemplateStylists(
   prevTmplId?: BusinessTypeId
 ): Stylist[] {
   if (areStylistsCustomized(stylists, prevTmplId)) return stylists;
-  return CATEGORY_TEMPLATES[nextTmplId]?.stylists || stylists;
+  return getTemplateConfig(nextTmplId)?.stylists || stylists;
 }
 
 // ============================================================================
-// localStorage helpers
+// localStorage helpers & tenant isolation
 // ============================================================================
-export function loadSalonState(): SalonState | null {
+
+export function clearAllLocalUserState(targetUserId?: string | null): void {
   try {
-    const raw = localStorage.getItem(SALON_STATE_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') {
-        const profile = parsed.profile && typeof parsed.profile === 'object' && parsed.profile.businessName ? parsed.profile : null;
-        if (profile) {
-          return {
-            profile,
-            services: Array.isArray(parsed.services) && parsed.services.length > 0 ? parsed.services : null,
-            stylists: Array.isArray(parsed.stylists) && parsed.stylists.length > 0 ? parsed.stylists : null,
-            loyaltyConfig: parsed.loyaltyConfig && typeof parsed.loyaltyConfig === 'object' ? parsed.loyaltyConfig : DEFAULT_LOYALTY_CONFIG,
-            selectedTemplateId: parsed.selectedTemplateId || parsed.profile?.businessType || 1,
-          };
+    if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+    // 1. Remove all un-scoped global tenant keys
+    const globalKeys = [
+      SALON_STATE_STORAGE_KEY,
+      'nexora_draft_salon_data',
+      AUTH_PROFILE_STORAGE_KEY,
+      'nexora_authenticated_profile',
+      'pinky_nails_salon_profile_v1',
+      ONBOARDING_COMPLETED_KEY,
+      'nexora_auth_user_v1',
+      'nexora_active_site',
+      'nexora_site',
+      'nexora_active_referral',
+      'nexora_referral_code',
+      'nexora_ref_code',
+      'salonState',
+      'profile',
+      'currentSalon',
+      'websiteState',
+      'partnerProfile',
+      'salon_guest_booking_info',
+    ];
+    for (const key of globalKeys) {
+      localStorage.removeItem(key);
+    }
+
+    // 2. Clear tenant-scoped keys matching patterns
+    const doomed: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (targetUserId) {
+        if (
+          k.startsWith(`nexora:salon:${targetUserId}:`) ||
+          k === `nexora:auth_profile:${targetUserId}` ||
+          k === `nexora:draft:${targetUserId}` ||
+          k.startsWith(`nexora:backup:${targetUserId}:`) ||
+          k === `${SALON_STATE_STORAGE_KEY}_${targetUserId}` ||
+          k === `${AUTH_PROFILE_STORAGE_KEY}_${targetUserId}`
+        ) {
+          doomed.push(k);
+        }
+      } else {
+        if (
+          k.startsWith('nexora:salon:') ||
+          k.startsWith('nexora:auth_profile:') ||
+          k.startsWith('nexora:draft:') ||
+          k.startsWith('nexora:backup:') ||
+          k.startsWith(`${SALON_STATE_STORAGE_KEY}_`) ||
+          k.startsWith(`${AUTH_PROFILE_STORAGE_KEY}_`) ||
+          k.startsWith('salon_snapshots_history_')
+        ) {
+          doomed.push(k);
         }
       }
     }
-  } catch {}
+    for (const k of doomed) {
+      localStorage.removeItem(k);
+    }
+    // Per-tab referral and handoff intent must not follow an account switch.
+    try {
+      for (const key of ['nexora_referral_code', 'nexora_ref_code',
+        'nexora.onboarding.signup.pendingConfirmation', 'onb_handoff_state']) {
+        sessionStorage.removeItem(key);
+      }
+      const sessionDoomed: string[] = [];
+      for (let i = 0; i < sessionStorage.length; i++) {
+        const key = sessionStorage.key(i);
+        if (!key) continue;
+        if (key.startsWith('nexora:template:') || key.startsWith('nexora:draft:anonymous')) {
+          sessionDoomed.push(key);
+        }
+      }
+      for (const key of sessionDoomed) sessionStorage.removeItem(key);
+    } catch { /* storage unavailable */ }
 
-  // Fallback 1: nexora_draft_salon_data
+  } catch {}
+}
+
+/** Clear all local salon state caches to prevent data leaking across users. */
+export function clearStoredSalonState(targetUserId?: string | null): void {
+  clearAllLocalUserState(targetUserId);
+}
+
+/** Helper to generate a clean, blank onboarding profile for a new user without inheriting old data. */
+export function getBlankOnboardingProfile(user?: any): SalonProfile {
+  const meta = user?.user_metadata || {};
+  const businessName = (meta.salon_name || meta.business_name || '').trim();
+  const ownerName = (meta.full_name || meta.owner_name || '').trim();
+  const phone = (meta.phone_number || meta.phone || '').trim();
+  const email = (user?.email || meta.email || '').trim();
+  const city = (meta.city || '').trim();
+
+  return {
+    businessType: 'hair_salon',
+    businessName: businessName,
+    ownerName: ownerName,
+    ownerRole: 'Salon Owner',
+    phone: phone,
+    whatsapp: phone ? (phone.startsWith('+') ? phone : `+91${phone}`) : '',
+    email: email,
+    tagline: '',
+    about: '',
+    ownerPhotoUrl: '/nexora-salonos-logo.png',
+    coverImageUrl: '',
+    themePreset: 'slate_silver',
+    themeAccentKey: 'slate',
+    currency: '₹',
+    subdomain: businessName ? slugifySalonName(businessName) : '',
+    address: '',
+    city: city,
+    areaLocality: '',
+    postalCode: '',
+    instagramHandle: '',
+    facebookPage: '',
+    tiktokHandle: '',
+    tiktokProfile: '',
+    requireDeposit: false,
+    depositPercentage: REQUIRED_ADVANCE_PERCENT,
+    whiteLabelEnabled: true,
+    ownerId: user?.id,
+    promotionalBanner: { enabled: false, text: '' },
+    vipExperience: {
+      enabled: true,
+      inviteOnly: false,
+      conciergeLabel: 'VIP Concierge',
+      privateSuiteEnabled: true,
+    },
+    offers: [],
+  };
+}
+
+export function loadSalonState(userId?: string | null, salonId?: string | null): SalonState | null {
   try {
-    const rawDraft = localStorage.getItem('nexora_draft_salon_data');
-    if (rawDraft) {
-      const parsedDraft = JSON.parse(rawDraft);
-      const draft = parsedDraft?.draft || parsedDraft;
-      if (draft && typeof draft === 'object' && draft.profile && draft.profile.businessName) {
+    if (typeof localStorage === 'undefined') return null;
+    if (userId) {
+      const targetSalon = salonId || 'default';
+      const scopedKey = getScopedSalonStateKey(userId, targetSalon);
+      let raw = localStorage.getItem(scopedKey);
+      if (!raw) {
+        raw = localStorage.getItem(`${SALON_STATE_STORAGE_KEY}_${userId}`);
+      }
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          const profile = parsed.profile && typeof parsed.profile === 'object' && parsed.profile.businessName ? parsed.profile : null;
+          if (profile) {
+            // Strict ownership guard
+            if (profile.ownerId && profile.ownerId !== userId) {
+              return null;
+            }
+            return {
+              profile,
+              services: Array.isArray(parsed.services) ? parsed.services : null,
+              stylists: Array.isArray(parsed.stylists) ? parsed.stylists : null,
+              loyaltyConfig: parsed.loyaltyConfig && typeof parsed.loyaltyConfig === 'object' ? parsed.loyaltyConfig : DEFAULT_LOYALTY_CONFIG,
+              selectedTemplateId: parsed.selectedTemplateId || parsed.profile?.businessType || 1,
+            };
+          }
+        }
+      }
+      return null;
+    }
+
+    // When NO userId is provided:
+    // NEVER return any cached data that has an ownerId!
+    // Check purely anonymous visitor cache if any:
+    const anonKey = 'nexora:salon:anonymous:default';
+    const anonRaw = localStorage.getItem(anonKey);
+    if (anonRaw) {
+      const parsed = JSON.parse(anonRaw);
+      if (parsed?.profile && !parsed.profile.ownerId && parsed.profile.businessName) {
         return {
-          profile: draft.profile,
-          services: Array.isArray(draft.services) && draft.services.length > 0 ? draft.services : null,
-          stylists: Array.isArray(draft.stylists) && draft.stylists.length > 0 ? draft.stylists : null,
-          loyaltyConfig: draft.loyaltyConfig && typeof draft.loyaltyConfig === 'object' ? draft.loyaltyConfig : DEFAULT_LOYALTY_CONFIG,
-          selectedTemplateId: draft.selectedTemplateId || draft.profile?.businessType || 1,
+          profile: parsed.profile,
+          services: Array.isArray(parsed.services) ? parsed.services : null,
+          stylists: Array.isArray(parsed.stylists) ? parsed.stylists : null,
+          loyaltyConfig: parsed.loyaltyConfig || DEFAULT_LOYALTY_CONFIG,
+          selectedTemplateId: parsed.selectedTemplateId || parsed.profile?.businessType || 1,
         };
       }
     }
   } catch {}
-
-  // Fallback 2: nexora_authenticated_profile
-  try {
-    const rawAuth = localStorage.getItem('nexora_authenticated_profile');
-    if (rawAuth) {
-      const parsedAuth = JSON.parse(rawAuth);
-      if (parsedAuth && typeof parsedAuth === 'object' && parsedAuth.businessName) {
-        return {
-          profile: parsedAuth,
-          services: null,
-          stylists: null,
-          loyaltyConfig: DEFAULT_LOYALTY_CONFIG,
-          selectedTemplateId: parsedAuth.businessType || 1,
-        };
-      }
-    }
-  } catch {}
-
   return null;
 }
 
-export function saveSalonState(state: SalonState): LocalStorageWriteResult {
+export function saveSalonState(state: SalonState, userId?: string | null, salonId?: string | null): LocalStorageWriteResult {
   // Quota-aware write: uploaded images are stored as data URLs and can exceed
   // the ~5MB localStorage budget. safeWriteLocalStorage never throws — it
   // retries once without inline images and reports the exact error instead of
   // failing the whole save flow with a generic "Save failed".
-  return safeWriteLocalStorage(SALON_STATE_STORAGE_KEY, JSON.stringify(state));
+  const targetUser = userId || state.profile?.ownerId;
+  const targetSalon = salonId || 'default';
+  const serialized = JSON.stringify(state);
+
+  if (targetUser) {
+    const scopedKey = getScopedSalonStateKey(targetUser, targetSalon);
+    const res = safeWriteLocalStorage(scopedKey, serialized);
+    safeWriteLocalStorage(`${SALON_STATE_STORAGE_KEY}_${targetUser}`, serialized);
+    // Ensure un-scoped key is NOT populated with authenticated tenant data!
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.removeItem(SALON_STATE_STORAGE_KEY);
+    } catch {}
+    console.info('[saveSalonState] Scoped local storage write executed:', {
+      key: scopedKey,
+      bytes: serialized.length,
+      ok: res.ok,
+      degraded: res.degraded,
+      error: res.error || null,
+    });
+    return res;
+  }
+
+  // Purely anonymous visitor before login/signup:
+  const result = safeWriteLocalStorage('nexora:salon:anonymous:default', serialized);
+  console.info('[saveSalonState] Anonymous local storage write executed:', {
+    key: 'nexora:salon:anonymous:default',
+    bytes: serialized.length,
+    ok: result.ok,
+    degraded: result.degraded,
+    error: result.error || null,
+  });
+  return result;
 }
 
 // Legacy key the app previously wrote to; we migrate it on first load.
@@ -367,4 +553,18 @@ export function loadLegacyProfile(): SalonProfile | null {
   } catch {
     return null;
   }
+}
+
+export function clearAllSalonLocalData(): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.removeItem(SALON_STATE_STORAGE_KEY);
+    localStorage.removeItem('nexora_draft_salon_data');
+    localStorage.removeItem(AUTH_PROFILE_STORAGE_KEY);
+    localStorage.removeItem('nexora_authenticated_profile');
+    localStorage.removeItem(ONBOARDING_COMPLETED_KEY);
+    localStorage.removeItem('nexora_auth_user_v1');
+    localStorage.removeItem('salon_profile_v1');
+    localStorage.removeItem(LEGACY_PROFILE_KEY);
+  } catch {}
 }

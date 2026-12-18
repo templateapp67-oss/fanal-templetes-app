@@ -46,7 +46,7 @@ const AUTH_SECTIONS: OnboardingSection[] = ['login', 'signup', 'forgot-password'
  *   unauthenticated → auth screens as requested, protected routes bounce to login
  *   authenticated + pending → referral (auth screens also forward to referral,
  *     so a signed-in user is never shown Sign Up again)
- *   authenticated + linked → status (referral never forced again)
+ *   authenticated + linked → status/handoff (referral never forced again)
  *
  * Loop-free by construction: the resolved section is always renderable for
  * the given (session, phase), so syncing the URL to it converges in one step.
@@ -61,8 +61,12 @@ export function resolveOnboardingRoute(input: {
     return (AUTH_SECTIONS as string[]).includes(requested) ? requested : 'login';
   }
   if (!hasLinkedReferral(phase)) return 'referral';
-  if (requested === 'referral') return 'status';
-  if ((AUTH_SECTIONS as string[]).includes(requested)) return 'status';
+  // The one-time handoff is still the only way to enter setup. Once the
+  // backend records template_started, the signed-in owner may use the
+  // website step; a deep link before that is sent back to the status screen.
+  if (requested === 'website' && (phase === 'template_started' || phase === 'completed')) {
+    return 'website';
+  }
   return 'status';
 }
 
@@ -104,6 +108,53 @@ export function normalizePhone(value: string): string {
   return String(value || '').trim().replace(/[\s().-]/g, '');
 }
 
+function signupText(value: unknown, maxLength: number): string {
+  return typeof value === 'string' ? value.trim().slice(0, maxLength) : '';
+}
+
+/**
+ * Auth metadata is copied to `auth.users.raw_user_meta_data`; treat it as
+ * untrusted input. Referral attribution deliberately uses the one-use
+ * `growth_referral_token` instead of a raw referral code, so an invalid code
+ * can never become a foreign-key lookup during the Auth insert trigger.
+ */
+export function buildSafeSignupMetadata(input: {
+  fullName?: unknown;
+  salonName?: unknown;
+  phone?: unknown;
+  city?: unknown;
+  attributionToken?: unknown;
+}): Record<string, string | null> {
+  const token = typeof input.attributionToken === 'string' && /^[a-f0-9]{64}$/.test(input.attributionToken)
+    ? input.attributionToken
+    : null;
+  const phone = normalizePhone(signupText(input.phone, 32));
+  return {
+    full_name: signupText(input.fullName, MAX_FULL_NAME_LENGTH),
+    salon_name: signupText(input.salonName, 160),
+    // Keep the legacy spelling as well as the current trigger spelling.
+    phone,
+    phone_number: phone,
+    city: signupText(input.city, 120),
+    // Raw referral codes are never an Auth-trigger input. The referral token
+    // above is validated against an active partner in a separate trigger.
+    referral_code: null,
+    ...(token ? { growth_referral_token: token } : {}),
+  };
+}
+
+/** Log actionable signup diagnostics without logging credentials or metadata. */
+export function logSignupFailure(context: string, error: unknown): void {
+  const value = error as { message?: unknown; details?: unknown; hint?: unknown; code?: unknown; status?: unknown } | null;
+  console.error(`[Nexora signup] ${context}`, {
+    message: typeof value?.message === 'string' ? value.message : String(error || 'Unknown error'),
+    details: value?.details ?? null,
+    hint: value?.hint ?? null,
+    code: value?.code ?? null,
+    status: value?.status ?? null,
+  });
+}
+
 export interface SignupValidation {
   ok: boolean;
   errors: {
@@ -135,8 +186,7 @@ export function validateSignup(input: {
     errors.fullName = `Full name must be ${MAX_FULL_NAME_LENGTH} characters or fewer.`;
   if (!isValidEmail(input.email)) errors.email = 'Enter a valid email address.';
   const phone = typeof input.phone === 'string' ? input.phone.trim() : '';
-  if (!phone) errors.phone = 'Enter a phone number.';
-  else if (!isValidPhone(phone)) errors.phone = 'Enter a valid phone number (7–15 digits).';
+  if (phone && !isValidPhone(phone)) errors.phone = 'Enter a valid phone number (7–15 digits).';
   const password = typeof input.password === 'string' ? input.password : '';
   if (!password) errors.password = 'Enter a password.';
   else if (password.length < MIN_PASSWORD_LENGTH)
@@ -193,8 +243,14 @@ export class OnboardingError extends Error {
 function messageOf(error: unknown): string {
   if (!error) return '';
   if (typeof error === 'string') return error;
-  const message = (error as { message?: unknown })?.message;
-  return typeof message === 'string' ? message : '';
+  const value = error as { message?: unknown; error_description?: unknown; details?: unknown; code?: unknown };
+  // GoTrue is not fully consistent across its endpoints: some failures use
+  // `message`, while others only carry `error_description` or a code such as
+  // `email_exists`. Keeping all safe, non-secret fields here ensures the
+  // signup screen never hides a recoverable state behind its generic fallback.
+  return [value.message, value.error_description, value.details, value.code]
+    .filter((part): part is string => typeof part === 'string' && part.length > 0)
+    .join(' ');
 }
 
 /**
@@ -215,6 +271,12 @@ export function toSafeAuthError(
   // message. Match both, so the copy an owner sees does not depend on which
   // half of the response arrived.
   const text = `${message} ${message.replace(/_/g, ' ')}`;
+  if (
+    (error as {code?: string})?.code === 'email_provider_disabled' ||
+    /email (signups|logins) are disabled|email provider.*disabled/i.test(text)
+  ) {
+    return new OnboardingError('unknown', 'Email sign-in is disabled in Supabase. Enable the Email provider in Authentication → Providers → Email.');
+  }
   if ((error as {code?: string})?.code === 'user_banned' || /user.*banned|account.*suspended/i.test(text)) return new OnboardingError('unknown', 'Your account is suspended. Contact support for help.');
   // An expired or revoked token is not a login failure — the owner did not do
   // anything wrong, and "Login failed. Please try again." sends them back to a
@@ -237,8 +299,18 @@ export function toSafeAuthError(
   if (/email not confirmed/i.test(text)) {
     return new OnboardingError('email-not-confirmed', 'Please verify your email, then log in.');
   }
-  if (/user already registered|already exists|already been registered/i.test(text)) {
-    return new OnboardingError('email-in-use', 'An account with this email already exists. Try logging in.');
+  if (
+    (error as { code?: string })?.code === 'email_exists' ||
+    (error as { code?: string })?.code === 'user_already_exists' ||
+    /email exists|user already registered|already exists|already been registered/i.test(text)
+  ) {
+    return new OnboardingError('email-in-use', 'An account already exists with this email. Please log in.');
+  }
+  if (/database error saving new user|error.*saving.*new user|failed.*create.*user/i.test(text)) {
+    return new OnboardingError('unknown', 'We could not prepare your account. Please try again or contact support.');
+  }
+  if ((error as {code?: string})?.code === 'unexpected_failure' || /unexpected.*failure|internal.*server.*error/i.test(text)) {
+    return new OnboardingError('unknown', 'Account setup failed on the server. Please try again; if it continues, contact support.');
   }
   if (/password.*(too long|maximum length|exceed)/i.test(text)) {
     return new OnboardingError('validation', `Password must be ${MAX_PASSWORD_LENGTH} characters or fewer.`);
@@ -249,12 +321,18 @@ export function toSafeAuthError(
   if (/rate limit|too many|over request|for security purposes|only request this after/i.test(text)) {
     return new OnboardingError('unknown', 'Too many attempts. Please wait a moment and try again.');
   }
+  // A production bundle without the public Supabase URL/anon key reaches the
+  // placeholder client and GoTrue reports an invalid API key. This is an
+  // operator configuration error, not an account-creation failure.
+  if (/invalid api key|api key.*invalid|apikey.*invalid|missing api key|jwt malformed/i.test(text)) {
+    return new OnboardingError('unknown', 'This app is not connected to its Supabase project. Configure the live Supabase URL and anon key, then redeploy.');
+  }
   if (/failed to fetch|network|fetch failed|connection/i.test(text)) {
     return new OnboardingError('network', 'Network error. Check your connection and try again.');
   }
   const fallback =
     action === 'signup'
-      ? 'Account creation failed. Please try again.'
+      ? 'Account creation could not be completed. Check your connection or contact support if this continues.'
       : action === 'reset'
         ? 'Password reset failed. Please try again.'
         : action === 'resend'

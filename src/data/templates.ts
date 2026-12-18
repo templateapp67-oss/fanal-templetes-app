@@ -1,14 +1,53 @@
-import { CategoryTemplateConfig, BusinessTypeOption } from './types';
-import { SALON_IMAGES } from './assets/images';
+import { CategoryTemplateConfig, BusinessTypeOption } from '../types';
+import { ADDITIONAL_TEMPLATE_SERVICES } from './additionalTemplateServices';
+import { getDefaultVideosForTemplate } from '../templateSocialVideos';
+import { SALON_IMAGES } from '../assets/images';
+import vipStudioImage from '../vipBlackGoldSource/assets/images/luxury_spa_service_1780900684934.png';
+import { CATEGORY_STANDARDIZED_DATA as CATEGORY_CONTENT, type CategoryStandardData } from './templateContent';
+
+export type TemplateCategory =
+  | 'barber' | 'hair' | 'beauty' | 'nails' | 'spa' | 'ayurvedic' | 'skin' | 'tattoo' | 'kids';
+
+/** The single stable key used across URLs, persistence and selection. */
+export type TemplateId = import('../types').BusinessTypeId;
+
+export interface RegisteredTemplate {
+  id: TemplateId;
+  slug: string;
+  name: string;
+  /** One deliberately exclusive template; it is not a duplicate catalogue item. */
+  isVip?: boolean;
+  tagline: string;
+  category: TemplateCategory;
+  description: string;
+  keywords: string[];
+  keyFeatures: string[];
+  thumbnailUrl?: string;
+  /** Existing template content, exposed in one normalized registry shape. */
+  defaultData: {
+    hero: { title: string; tagline: string; imageUrl: string; theme: string };
+    services: CategoryTemplateConfig['services'];
+    staff: CategoryTemplateConfig['stylists'];
+    gallery: CategoryStandardData['gallery'];
+    testimonials: CategoryStandardData['reviews'];
+    contact: { address: string; city: string; phone: string; whatsapp: string };
+    operatingHours: { opens: string; closes: string };
+    offers: [];
+    videos: import('../types').SocialVideo[];
+  };
+  /** Rendering configuration kept for the existing live preview engine. */
+  config: CategoryTemplateConfig;
+  content: CategoryStandardData;
+}
 
 export const CATEGORY_TEMPLATES: Record<string, CategoryTemplateConfig> = {
   // 1. Hair Cut & Styling Studio
   hair_salon: {
     id: 'hair_salon',
-    title: 'Arts By Uma',
+    title: 'Hair & Styling Studio',
     shortName: 'Hair & Styling Studio',
-    tagline: 'Precision Cuts, Creative Hair Artistry & Luxury Nail Lounge',
-    about: 'Welcome to Arts By Uma. Founded by Uma, our boutique studio brings together master precision haircuts, bespoke balayage, sculpted gel nail art, and restorative hair spa therapies in a luxury sanctuary.',
+    tagline: 'Precision Cuts, Creative Hair Artistry & Luxury Salon Lounge',
+    about: 'Welcome to our studio. We bring together master precision haircuts, bespoke balayage, sculpted gel nail art, and restorative hair spa therapies in a modern luxury sanctuary.',
     icon: 'content_cut',
     layoutStyle: 'modern_minimalist',
     paletteLabel: 'Slate & Silver Theme',
@@ -17,13 +56,13 @@ export const CATEGORY_TEMPLATES: Record<string, CategoryTemplateConfig> = {
     defaultCity: 'Bengaluru, Karnataka',
     defaultAddress: '100 Feet Road, 12th Main, Indiranagar',
     defaultPostalCode: '560038',
-    phone: '+91 98450 77654',
-    whatsapp: '+91 98450 77654',
-    ownerName: 'Uma',
+    phone: '',
+    whatsapp: '',
+    ownerName: '',
     ownerRole: 'Founder & Master Stylist',
-    ownerPhotoUrl: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=500&q=80',
+    ownerPhotoUrl: '',
     coverImageUrl: 'https://images.unsplash.com/photo-1560066984-138dadb4c035?auto=format&fit=crop&w=1200&q=80',
-    instagramHandle: '@arts_by_uma',
+    instagramHandle: '',
     themeStyle: {
       heroBackground: 'bg-[#0f172a]',
       heroTextColor: 'text-slate-100',
@@ -1704,7 +1743,7 @@ export const CATEGORY_TEMPLATES: Record<string, CategoryTemplateConfig> = {
     ]
   },
 
-  // 16. Premium Luxury Hair Salon (Newly Added)
+  // 16. Original Premium Luxury Hair Salon; separate from the all-purpose VIP design.
   luxury_hair_salon: {
     id: 'luxury_hair_salon',
     title: 'Maison Éclat Hair Atelier',
@@ -1805,6 +1844,112 @@ export const CATEGORY_TEMPLATES: Record<string, CategoryTemplateConfig> = {
         role: 'Senior Keratin & Texture Stylist',
         avatarUrl: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=400&q=80',
         specialties: ['Keratin Smoothing', 'Thermal Sculpting', 'Olaplex Rituals'],
+        rating: 4.92
+      }
+    ]
+  },
+
+  // VIP Black & Gold — distinct all-purpose signature template.
+  vip_black_gold: {
+    id: 'vip_black_gold',
+    title: 'VIP Black & Gold — All-Purpose Signature',
+    shortName: 'VIP Black & Gold',
+    tagline: 'An all-purpose premium experience for beauty, grooming, wellness and signature services',
+    about: 'VIP Black & Gold is Nexora’s all-purpose premium website design. Its onyx-and-champagne-gold visual system adapts to your own services, team, photos, offers and booking settings—whether you run a salon, barber shop, spa, skin clinic, nail studio, tattoo studio or wellness business.',
+    icon: 'workspace_premium',
+    layoutStyle: 'black_gold_signature',
+    paletteLabel: 'Onyx & Champagne Gold Theme',
+    themePreset: 'onyx_champagne_gold',
+    subCategories: ['Beauty & Grooming', 'Wellness & Care', 'Private Appointments', 'Signature Experiences'],
+    defaultCity: 'Your City',
+    defaultAddress: 'Your premium studio address',
+    defaultPostalCode: '000000',
+    phone: '',
+    whatsapp: '',
+    ownerName: 'Your Brand',
+    ownerRole: 'Founder & Experience Director',
+    ownerPhotoUrl: 'https://images.unsplash.com/photo-1556761175-b413da4baf72?auto=format&fit=crop&w=500&q=80',
+    coverImageUrl: vipStudioImage,
+    instagramHandle: '',
+    themeStyle: {
+      heroBackground: 'bg-[#101014]',
+      heroTextColor: 'text-[#f6f1e7]',
+      cardBorder: 'border-[#e6d9bd]',
+      cardBackground: 'bg-[#fdfbf7]',
+      cardRadius: 'rounded-xl',
+      accentColor: 'text-[#a0824a]',
+      accentBg: 'bg-[#a0824a]',
+      badgeBg: 'bg-[#f3ead6]',
+      badgeText: 'text-[#6f5827]',
+      buttonBg: 'bg-[#a0824a] hover:bg-[#8a6d3c]',
+      buttonText: 'text-white',
+      priceColor: 'text-[#8a6d3c]',
+      isDark: true,
+      headerBanner: 'bg-[#11100d] border-b border-[#a0824a]'
+    },
+    services: [
+      {
+        id: 'vip-1',
+        name: 'Signature Consultation & Personal Plan',
+        category: 'VIP Consultation',
+        durationMinutes: 60,
+        price: 1500,
+        description: 'Start with a private consultation. Your specialist understands your goals, recommends the right service plan and creates an experience tailored to your salon, grooming, beauty, wellness or studio needs.',
+        icon: 'diamond',
+        popular: true
+      },
+      {
+        id: 'vip-2',
+        name: 'Premium Signature Experience',
+        category: 'Featured Service',
+        durationMinutes: 90,
+        price: 3500,
+        description: 'A premium, customisable service experience designed around your craft. Replace this with your hero salon, barber, spa, skin, nail, tattoo or wellness service after selecting the template.',
+        icon: 'workspace_premium',
+        popular: true
+      },
+      {
+        id: 'vip-3',
+        name: 'Private VIP Appointment',
+        category: 'Concierge Care',
+        durationMinutes: 90,
+        price: 5000,
+        description: 'Enjoy focused one-to-one attention, flexible timing and a refined private setting. Ideal for premium makeovers, grooming, wellness rituals and specialist sessions.',
+        icon: 'person_pin_circle'
+      },
+      {
+        id: 'vip-4',
+        name: 'Membership & Aftercare',
+        category: 'VIP Benefits',
+        durationMinutes: 30,
+        price: 2500,
+        description: 'Create your own loyalty, aftercare or membership offer here. This universal VIP section is ready for every business type and is fully editable in the dashboard.',
+        icon: 'card_membership'
+      }
+    ],
+    stylists: [
+      {
+        id: 'vip-st-1',
+        name: 'Your Lead Specialist',
+        role: 'Experience Director',
+        avatarUrl: 'https://images.unsplash.com/photo-1556761175-b413da4baf72?auto=format&fit=crop&w=400&q=80',
+        specialties: ['Personalised Care', 'Premium Consultations', 'Signature Experiences'],
+        rating: 4.99
+      },
+      {
+        id: 'vip-st-2',
+        name: 'Your Senior Specialist',
+        role: 'Senior Specialist',
+        avatarUrl: 'https://images.unsplash.com/photo-1580489944761-15a19d654956?auto=format&fit=crop&w=400&q=80',
+        specialties: ['Custom Services', 'Client Care', 'Premium Results'],
+        rating: 4.96
+      },
+      {
+        id: 'vip-st-3',
+        name: 'Your VIP Concierge',
+        role: 'Client Concierge',
+        avatarUrl: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=400&q=80',
+        specialties: ['Private Bookings', 'Membership Care', 'Guest Experience'],
         rating: 4.92
       }
     ]
@@ -3215,11 +3360,11 @@ export const ALL_CATEGORY_OPTIONS: BusinessTypeOption[] = [
   {
     id: 'luxury_hair_salon',
     title: 'Premium Luxury Hair Salon',
-    categoryTag: 'Haute Hair Couture',
+    categoryTag: 'Premium Hair Studio',
     icon: 'workspace_premium',
-    aestheticDescription: 'High-fashion editorial layout, onyx & champagne gold luxury theme.',
+    aestheticDescription: 'Refined hair atelier with couture styling, colour and restorative treatments.',
     paletteName: 'Onyx & Champagne Gold',
-    badge: 'Newly Added',
+    badge: 'Premium',
     defaultServices: CATEGORY_TEMPLATES.luxury_hair_salon.services.map((s) => ({
       name: s.name,
       price: s.price,
@@ -3393,3 +3538,153 @@ export const ALL_CATEGORY_OPTIONS: BusinessTypeOption[] = [
     }))
   }
 ];
+
+// Keep the VIP choice first anywhere the legacy business-type selector is
+// rendered, too (the Explorer has its own immutable registry order below).
+ALL_CATEGORY_OPTIONS.push({ id: 'vip_black_gold', title: 'VIP Black & Gold — All-Purpose Signature', categoryTag: 'VIP', icon: 'workspace_premium', aestheticDescription: 'Black & gold source design', paletteName: 'Black & Gold', badge: 'Exclusive VIP', defaultServices: CATEGORY_TEMPLATES.vip_black_gold.services.map(service => ({ name: service.name, price: service.price, duration: service.durationMinutes, category: service.category })) });
+ALL_CATEGORY_OPTIONS.sort((a, b) => Number(b.id === 'vip_black_gold') - Number(a.id === 'vip_black_gold'));
+
+// Keep category assignment explicit and stable. It is intentionally keyed by
+// the existing persisted template id, never a display label or random UUID.
+const TEMPLATE_CATEGORY: Record<TemplateId, TemplateCategory> = {
+  hair_salon: 'hair', barber: 'barber', unisex_salon: 'hair', beauty_parlour: 'beauty',
+  nail_studio: 'nails', hair_spa: 'spa', skincare_clinic: 'skin', makeup_studio: 'beauty',
+  massage_wellness: 'spa', hair_coloring: 'hair', bridal_lounge: 'beauty', tattoo_studio: 'tattoo',
+  lash_brow: 'nails', ayurvedic_spa: 'ayurvedic', ayurvedic_wellness_spa: 'ayurvedic',
+  luxury_hair_salon: 'hair', vip_black_gold: 'hair', bridal_makeover_studio: 'beauty', family_salon: 'hair',
+  barber_grooming_club: 'barber', nails_lash_brow_bar: 'nails', medispa_aesthetics: 'skin',
+  organic_bio_salon: 'ayurvedic', express_beauty_bar: 'nails', thai_massage_center: 'spa',
+  kids_teens_studio: 'kids', resort_spa: 'spa', vedic_ayurveda_studio: 'ayurvedic',
+};
+
+/** Explorer labels do not participate in identity; id/slug above always do. */
+const TEMPLATE_EXPLORER_NAMES: Record<TemplateId, string> = {
+  hair_salon: 'Hair & Styling Studio',
+  barber: "The Royal Blade Barber & Men's Club",
+  unisex_salon: 'Aura Unisex Salon & Wellness Lounge',
+  beauty_parlour: 'Roop Mahal Beauty Parlour & Makeover Space',
+  nail_studio: 'Pinky Nails Studio',
+  hair_spa: 'Kesh Prakriti Hair Spa & Scalp Sanctuary',
+  skincare_clinic: 'Dermacure Aesthetic Dermatology & Laser Clinic',
+  makeup_studio: 'Vogue Noir Makeup Studio & Academy',
+  massage_wellness: 'Bodhi Tree Massage & Wellness Sanctuary',
+  hair_coloring: 'Prism & Chroma Hair Color Atelier',
+  bridal_lounge: 'Shringaar Royal Indian Bridal Lounge',
+  tattoo_studio: 'Iron & Ink Urban Tattoo & Body Art Studio',
+  lash_brow: 'Arch & Flutter Lash & Brow Bar',
+  ayurvedic_spa: 'Veda Sanjeevani Ayurvedic Wellness & Spa',
+  ayurvedic_wellness_spa: 'Sattva Ayurvedic & Wellness Spa',
+  luxury_hair_salon: 'Maison Éclat Luxury Hair Atelier',
+  vip_black_gold: 'VIP Black & Gold — All-Purpose Signature',
+  bridal_makeover_studio: 'Rose & Ivory Bridal Atelier',
+  family_salon: 'Cedar & Bloom Family Salon',
+  barber_grooming_club: 'The Iron Standard Barber & Grooming Club',
+  nails_lash_brow_bar: 'Peony & Lacquer Lash, Brow & Nail Bar',
+  medispa_aesthetics: 'Porcelain Skin Lab Medi-Spa & Aesthetics Clinic',
+  organic_bio_salon: 'Terra Botanica Organic & Bio-Salon',
+  express_beauty_bar: 'Blink Express Beauty Bar',
+  thai_massage_center: 'Baan Sen Thai & Oriental Massage Center',
+  kids_teens_studio: 'Scissors & Sprinkles Kids & Teens Fun Hair Studio',
+  resort_spa: 'Azure Palms Luxury Hotel & Resort Spa',
+  vedic_ayurveda_studio: 'Vedvriksha Vedic Ayurveda Wellness Studio',
+};
+
+function toRegisteredTemplate(config: CategoryTemplateConfig): RegisteredTemplate {
+  const id = config.id as TemplateId;
+  const content = CATEGORY_CONTENT[id];
+  if (config.services.length < 5 && ADDITIONAL_TEMPLATE_SERVICES[id]) {
+    config.services = [...config.services, ADDITIONAL_TEMPLATE_SERVICES[id]];
+  }
+  // Enrich the single shared catalogue, so preview and an explicitly imported
+  // template menu have identical images and details.
+  config.services = config.services.map((service, index) => ({
+    ...service,
+    imageUrl: service.imageUrl || content?.gallery[index % (content.gallery.length || 1)]?.url || config.coverImageUrl,
+  }));
+  config.ownerName ||= config.stylists[0]?.name || 'Studio Founder';
+  config.ownerPhotoUrl ||= config.stylists[0]?.avatarUrl || 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=500&q=80';
+  return {
+    id,
+    // Existing IDs are already URL-safe, stable slugs. Persist and route this
+    // value; display names are never identity.
+    slug: id,
+    name: TEMPLATE_EXPLORER_NAMES[id],
+    isVip: id === 'vip_black_gold',
+    tagline: config.tagline,
+    category: TEMPLATE_CATEGORY[id],
+    description: config.about,
+    keywords: [...new Set([
+      TEMPLATE_CATEGORY[id], TEMPLATE_EXPLORER_NAMES[id], config.title, config.shortName, ...config.subCategories,
+      ...(id === 'vip_black_gold' ? ['all-purpose', 'universal', 'barber', 'beauty', 'nails', 'spa', 'skin', 'tattoo', 'kids'] : []),
+    ].map((value) => value.toLowerCase()))],
+    keyFeatures: content?.specialties || [],
+    thumbnailUrl: config.coverImageUrl,
+    defaultData: {
+      hero: { title: config.title, tagline: config.tagline, imageUrl: config.coverImageUrl, theme: config.themePreset },
+      services: config.services,
+      staff: config.stylists,
+      gallery: content?.gallery || [],
+      testimonials: content?.reviews || [],
+      contact: { address: config.defaultAddress, city: config.defaultCity, phone: config.phone, whatsapp: config.whatsapp },
+      operatingHours: { opens: content?.openHourText || '', closes: content?.closeHourText || '' },
+      offers: [],
+      videos: getDefaultVideosForTemplate(id),
+    },
+    config,
+    content,
+  };
+}
+
+/**
+ * Keep the registry safe if a configuration is accidentally added twice.
+ * Both persisted ids and URL slugs are identity, so either collision refers
+ * to the same template rather than an additional category entry.
+ */
+function dedupeTemplatesByIdentity(templates: readonly RegisteredTemplate[]): RegisteredTemplate[] {
+  const ids = new Set<string>();
+  const slugs = new Set<string>();
+
+  return templates.filter((template) => {
+    if (ids.has(template.id) || slugs.has(template.slug)) return false;
+    ids.add(template.id);
+    slugs.add(template.slug);
+    return true;
+  });
+}
+
+/**
+ * Single source for Explorer, Preview, Editor and publish-time template reads.
+ * Derived once at module load from the original detailed configuration so no
+ * customer/default content is duplicated during this migration.
+ */
+export const TEMPLATE_REGISTRY: readonly RegisteredTemplate[] = Object.freeze(
+  dedupeTemplatesByIdentity(Object.values(CATEGORY_TEMPLATES).map(toRegisteredTemplate))
+);
+
+export const TEMPLATE_REGISTRY_BY_ID: Readonly<Record<string, RegisteredTemplate>> = Object.freeze(
+  Object.fromEntries(TEMPLATE_REGISTRY.map((template) => [template.id, template]))
+);
+
+export const TEMPLATE_REGISTRY_BY_SLUG: Readonly<Record<string, RegisteredTemplate>> = Object.freeze(
+  Object.fromEntries(TEMPLATE_REGISTRY.map((template) => [template.slug, template]))
+);
+
+export function getTemplateById(id: string | null | undefined): RegisteredTemplate | null {
+  return id ? TEMPLATE_REGISTRY_BY_ID[id] || null : null;
+}
+
+export function getTemplateBySlug(slug: string | null | undefined): RegisteredTemplate | null {
+  return slug ? TEMPLATE_REGISTRY_BY_SLUG[slug] || null : null;
+}
+
+export function getTemplateConfig(id: string | null | undefined): CategoryTemplateConfig | null {
+  return getTemplateById(id)?.config || null;
+}
+
+export function getTemplateContent(id: string | null | undefined): CategoryStandardData | null {
+  return getTemplateById(id)?.content || null;
+}
+
+/** Compatibility exports for the existing preview/content renderer. New code uses TEMPLATE_REGISTRY. */
+export { CATEGORY_STANDARDIZED_DATA } from './templateContent';
+export type { GalleryPhoto, Testimonial, CategoryStandardData } from './templateContent';

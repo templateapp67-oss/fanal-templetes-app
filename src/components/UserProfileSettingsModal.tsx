@@ -1,30 +1,44 @@
 import React, { useState } from 'react';
 import { SalonProfile } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
+import { isMockSupabase } from '../lib/supabaseClient';
+import { readPartnerProfile, resolveOwnerProfileName, savePartnerProfileSettings } from '../lib/readPartnerProfile';
+import { describeProfileLoadFailure, describeProfileSaveFailure } from '../lib/bookingSettingsErrors';
+import { normalizeWhatsApp } from '../lib/partnerProfile';
 
 interface UserProfileSettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
   profile: SalonProfile;
+  userId?: string;
+  fallbackOwnerName?: string;
   setProfile: React.Dispatch<React.SetStateAction<SalonProfile>>;
   showToast: (msg: string, type?: 'success' | 'error') => void;
+  onSave?: (updatedProfile: SalonProfile) => Promise<void> | void;
 }
 
 export const UserProfileSettingsModal: React.FC<UserProfileSettingsModalProps> = ({
   isOpen,
   onClose,
   profile,
+  userId,
+  fallbackOwnerName,
   setProfile,
   showToast,
+  onSave,
 }) => {
+  const [isSaving, setIsSaving] = useState(false);
+  const [isLoadingProfile, setIsLoadingProfile] = useState(false);
+  const dirty = React.useRef(false);
+  const ownerId = userId || profile.ownerId;
   const [formData, setFormData] = useState({
-    ownerName: profile.ownerName || 'Uma',
-    ownerPhotoUrl: profile.ownerPhotoUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=400&q=80',
-    whatsapp: profile.whatsapp || '+91 98765 43210',
-    dob: profile.dob || '1992-06-15',
-    postalCode: profile.postalCode || '400050',
-    city: profile.city || 'Mumbai',
-    areaLocality: profile.areaLocality || 'Bandra West',
+    ownerName: resolveOwnerProfileName(profile.ownerName, fallbackOwnerName),
+    ownerPhotoUrl: profile.ownerPhotoUrl || '',
+    whatsapp: profile.whatsapp || profile.phone || '',
+    dob: profile.dob || '',
+    postalCode: profile.postalCode || '',
+    city: profile.city || '',
+    areaLocality: profile.areaLocality || '',
   });
 
   const [whatsappNotificationsEnabled, setWhatsappNotificationsEnabled] = useState(
@@ -35,9 +49,87 @@ export const UserProfileSettingsModal: React.FC<UserProfileSettingsModalProps> =
 
   const [errors, setErrors] = useState<Record<string, string>>({});
 
+  // Rehydrate from Supabase whenever this modal opens. Auth metadata is only a
+  // fallback for a missing name; saved contact fields always come from the
+  // authenticated profiles row.
+  React.useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    dirty.current = false;
+    setFormData({
+      ownerName: resolveOwnerProfileName(profile.ownerName, fallbackOwnerName),
+      ownerPhotoUrl: profile.ownerPhotoUrl || '',
+      whatsapp: profile.whatsapp || profile.phone || '',
+      dob: profile.dob || '',
+      postalCode: profile.postalCode || '',
+      city: profile.city || '',
+      areaLocality: profile.areaLocality || '',
+    });
+    setWhatsappNotificationsEnabled(profile.whatsappNotificationsEnabled ?? true);
+    setErrors({});
+
+    if (isMockSupabase) return () => { active = false; };
+    setIsLoadingProfile(true);
+    void (async () => {
+      try {
+        const { data, error } = await readPartnerProfile(ownerId);
+        if (error) throw error;
+        if (!active || !data) return;
+
+        const ownerName = resolveOwnerProfileName(data.ownerName, fallbackOwnerName || profile.ownerName);
+        const loadedForm = {
+          ownerName,
+          ownerPhotoUrl: data.avatar ?? profile.ownerPhotoUrl ?? '',
+          whatsapp: data.whatsapp || data.phone || '',
+          dob: data.dob || '',
+          postalCode: data.postalCode || '',
+          city: data.city || '',
+          areaLocality: data.areaLocality || '',
+        };
+        if (!dirty.current) setFormData(loadedForm);
+        setWhatsappNotificationsEnabled(data.notifications ?? profile.whatsappNotificationsEnabled ?? true);
+
+        // Keep the global profile and Header in sync with the same database
+        // snapshot shown by the form. Preserve unrelated salon/editor fields.
+        setProfile((previous) => ({
+          ...previous,
+          ownerId: data.ownerId || ownerId,
+          ownerName,
+          ownerPhotoUrl: data.avatar ?? previous.ownerPhotoUrl,
+          phone: data.phone ?? previous.phone,
+          whatsapp: data.whatsapp ?? previous.whatsapp,
+          email: data.email ?? previous.email,
+          address: data.address ?? previous.address,
+          state: data.state ?? previous.state,
+          landmark: data.landmark ?? previous.landmark,
+          dob: data.dob ?? '',
+          postalCode: data.postalCode ?? '',
+          city: data.city ?? '',
+          areaLocality: data.areaLocality ?? '',
+          whatsappNotificationsEnabled: data.notifications ?? previous.whatsappNotificationsEnabled ?? true,
+        }));
+      } catch (error: any) {
+        if (active) {
+          // Full detail (SQLSTATE + message) stays in the console; the owner
+          // gets a sentence they can act on instead of the raw driver text.
+          console.warn('[UserProfileSettingsModal] Could not load saved profile:', {
+            message: error?.message || String(error),
+            code: error?.code ?? null,
+          });
+          showToast(describeProfileLoadFailure(error), 'error');
+        }
+      } finally {
+        if (active) setIsLoadingProfile(false);
+      }
+    })();
+
+    return () => { active = false; };
+  }, [isOpen, ownerId, fallbackOwnerName]);
+
   if (!isOpen) return null;
 
   const handleChange = (field: string, value: string) => {
+    dirty.current = true;
     let formattedValue = value;
 
     if (field === 'whatsapp') {
@@ -64,6 +156,7 @@ export const UserProfileSettingsModal: React.FC<UserProfileSettingsModalProps> =
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    dirty.current = true;
 
     if (file.size > 5 * 1024 * 1024) {
       setErrors((prev) => ({ ...prev, ownerPhotoUrl: 'File size must be under 5MB.' }));
@@ -117,56 +210,120 @@ export const UserProfileSettingsModal: React.FC<UserProfileSettingsModalProps> =
     reader.readAsDataURL(file);
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
+
     const newErrors: Record<string, string> = {};
 
     if (!formData.ownerName.trim()) newErrors.ownerName = 'Full Name is required.';
-    if (!formData.ownerPhotoUrl.trim()) newErrors.ownerPhotoUrl = 'Avatar image is required.';
     
-    const rawWhatsapp = formData.whatsapp.replace(/\D/g, '');
-    if (!formData.whatsapp.trim() || rawWhatsapp.length < 10) {
-      newErrors.whatsapp = 'Valid 10-digit WhatsApp number required.';
+    let cleanWhatsapp = '';
+    try {
+      cleanWhatsapp = normalizeWhatsApp(formData.whatsapp, false);
+    } catch (error) {
+      newErrors.whatsapp = error instanceof Error ? error.message : 'Enter a valid WhatsApp number.';
     }
     
-    if (!formData.dob.trim()) newErrors.dob = 'Date of Birth is required.';
-    
-    if (!formData.postalCode.trim() || formData.postalCode.length !== 6) {
-      newErrors.postalCode = 'Pin code must be exactly 6 digits.';
+    const cleanPostal = formData.postalCode.trim();
+    if (cleanPostal && !/^[1-9]\d{5}$/.test(cleanPostal)) {
+      newErrors.postalCode = 'Pin code must be a valid 6-digit Indian PIN code.';
     }
-    
-    if (!formData.city.trim()) newErrors.city = 'City is required.';
-    if (!formData.areaLocality.trim()) newErrors.areaLocality = 'Area / Locality is required.';
+
+    // Validate and sanitize Date of Birth string
+    let validDateStr: string | null = null;
+    if (formData.dob.trim()) {
+      const dobParsed = Date.parse(formData.dob.trim());
+      if (isNaN(dobParsed)) {
+        newErrors.dob = 'Please enter a valid date of birth.';
+      } else {
+        const normalizedDate = new Date(dobParsed).toISOString().slice(0, 10);
+        if (normalizedDate > new Date().toISOString().slice(0, 10)) {
+          newErrors.dob = 'Date of birth cannot be in the future.';
+        } else {
+          validDateStr = normalizedDate;
+        }
+      }
+    }
 
     if (Object.keys(newErrors).length > 0) {
       setErrors(newErrors);
-      showToast('Please check all compulsory fields and formatting requirements.', 'error');
+      showToast('Please check the required fields.', 'error');
       return;
     }
 
-    setProfile((prev) => ({
-      ...prev,
-      ownerName: formData.ownerName,
-      ownerPhotoUrl: formData.ownerPhotoUrl,
-      whatsapp: formData.whatsapp,
-      dob: formData.dob,
-      postalCode: formData.postalCode,
-      city: formData.city,
-      areaLocality: formData.areaLocality,
-      whatsappNotificationsEnabled,
-    }));
+    setIsSaving(true);
 
-    showToast('User profile settings saved successfully!');
-    onClose();
+    const cleanPhone = cleanWhatsapp;
+
+    const updatedProfile: SalonProfile = {
+      ...profile,
+      ownerId: ownerId || profile.ownerId,
+      ownerName: formData.ownerName.trim(),
+      ownerPhotoUrl: formData.ownerPhotoUrl || profile.ownerPhotoUrl,
+      phone: cleanPhone,
+      whatsapp: cleanWhatsapp,
+      dob: validDateStr || '',
+      postalCode: cleanPostal,
+      city: formData.city.trim(),
+      areaLocality: formData.areaLocality.trim(),
+      whatsappNotificationsEnabled,
+    };
+
+    try {
+      const avatarToPersist = formData.ownerPhotoUrl === '/nexora-salonos-logo.png'
+        ? null
+        : formData.ownerPhotoUrl || null;
+      if (!isMockSupabase) {
+        await savePartnerProfileSettings(ownerId, {
+          ownerName: formData.ownerName.trim(),
+          phone: cleanPhone || null,
+          whatsapp: cleanWhatsapp || null,
+          dob: validDateStr,
+          postalCode: cleanPostal || null,
+          city: formData.city.trim() || null,
+          areaLocality: formData.areaLocality.trim() || null,
+          avatar: avatarToPersist,
+          notifications: whatsappNotificationsEnabled,
+        });
+      }
+
+      // Sync local app state / context and let the app's save pipeline update
+      // its user-scoped localStorage snapshot as well.
+      const savedProfile = { ...updatedProfile, ownerPhotoUrl: avatarToPersist || '' };
+      setProfile(savedProfile);
+
+      if (onSave) {
+        await onSave(savedProfile);
+      } else {
+        showToast('Profile updated successfully!');
+      }
+
+      onClose();
+    } catch (error: any) {
+      console.error('[Database Profile Settings Save Error] Detailed failure details:', {
+        error: error?.message || error,
+        payload: {
+          full_name: formData.ownerName.trim(),
+          whatsapp_number: cleanPhone,
+          date_of_birth: validDateStr,
+          avatar_url: formData.ownerPhotoUrl
+        },
+        timestamp: new Date().toISOString()
+      });
+      showToast(describeProfileSaveFailure(error), 'error');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/60 p-3 backdrop-blur-sm sm:p-4">
       <motion.div
         initial={{ opacity: 0, scale: 0.95, y: 20 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.95, y: 20 }}
-        className="bg-white rounded-3xl shadow-2xl max-w-xl w-full overflow-hidden border border-gray-100 flex flex-col max-h-[90vh]"
+        className="mx-auto flex max-h-[90dvh] w-full max-w-[min(36rem,95vw)] flex-col overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-2xl sm:rounded-3xl"
       >
         {/* Modal Header */}
         <div className="px-6 py-5 bg-gradient-to-r from-rose-50 to-pink-50 border-b border-gray-100 flex items-center justify-between">
@@ -176,7 +333,7 @@ export const UserProfileSettingsModal: React.FC<UserProfileSettingsModalProps> =
             </div>
             <div>
               <h2 className="text-lg font-bold text-gray-900">User Profile Settings</h2>
-              <p className="text-xs text-gray-500">Manage compulsory partner account & location details</p>
+              <p className="text-xs text-gray-500">Manage account owner & contact details</p>
             </div>
           </div>
           <button
@@ -188,19 +345,28 @@ export const UserProfileSettingsModal: React.FC<UserProfileSettingsModalProps> =
         </div>
 
         {/* Form Body */}
-        <form onSubmit={handleSave} className="p-6 overflow-y-auto space-y-5 flex-1">
+        <form onSubmit={handleSave} className="p-6 overflow-y-auto space-y-5 flex-1" aria-busy={isLoadingProfile}>
+          {isLoadingProfile && (
+            <div role="status" aria-live="polite" className="flex items-center gap-2 rounded-xl bg-rose-50 px-3 py-2 text-xs text-rose-700">
+              <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" aria-hidden="true">
+                <circle className="opacity-25" cx="12" cy="12" r="10" fill="none" stroke="currentColor" strokeWidth="4" />
+                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
+              </svg>
+              Loading saved profile…
+            </div>
+          )}
           {/* Avatar Section */}
           <div className="flex flex-col sm:flex-row items-center gap-5 p-4 rounded-2xl bg-gray-50/80 border border-gray-100">
-            <div className="relative group">
+            <div className="relative group shrink-0">
               <img
-                src={formData.ownerPhotoUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=400&q=80'}
+                src={formData.ownerPhotoUrl || '/nexora-salonos-logo.png'}
                 alt="Avatar Preview"
-                className="w-20 h-20 rounded-full object-cover ring-4 ring-white shadow-md"
+                className="w-20 h-20 rounded-full object-cover ring-4 ring-pink-100 shadow-md bg-slate-950"
               />
             </div>
             <div className="flex-1 w-full space-y-2">
               <label className="text-xs font-bold text-gray-700 flex items-center justify-between">
-                <span>Partner Avatar Image <span className="text-rose-500">*</span></span>
+                <span>Partner Logo / Avatar Image</span>
                 {errors.ownerPhotoUrl && <span className="text-rose-600 font-medium">{errors.ownerPhotoUrl}</span>}
               </label>
               <input
@@ -210,15 +376,29 @@ export const UserProfileSettingsModal: React.FC<UserProfileSettingsModalProps> =
                 onChange={handleFileChange}
                 className="hidden"
               />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="px-4 py-2.5 rounded-xl text-xs font-bold text-[#C20E5A] bg-rose-50 hover:bg-rose-100 border border-rose-200 flex items-center gap-2 transition-all shadow-xs"
-              >
-                <span className="material-symbols-outlined text-base">upload</span>
-                Upload Avatar Image
-              </button>
-              <p className="text-[10px] text-gray-400">Max size 5MB. Automatically compressed (max 500px).</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-4 py-2.5 rounded-xl text-xs font-bold text-[#C20E5A] bg-rose-50 hover:bg-rose-100 border border-rose-200 flex items-center gap-2 transition-all shadow-xs cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-base">upload</span>
+                  {formData.ownerPhotoUrl && formData.ownerPhotoUrl !== '/nexora-salonos-logo.png' ? 'Change Photo / Logo' : 'Upload Custom Logo'}
+                </button>
+                {formData.ownerPhotoUrl && formData.ownerPhotoUrl !== '/nexora-salonos-logo.png' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      dirty.current = true;
+                      setFormData((prev) => ({ ...prev, ownerPhotoUrl: '/nexora-salonos-logo.png' }));
+                    }}
+                    className="px-3 py-2 rounded-xl text-xs font-semibold text-gray-500 hover:text-gray-800 bg-gray-100 hover:bg-gray-200 transition-all cursor-pointer"
+                  >
+                    Reset to Permanent Logo
+                  </button>
+                )}
+              </div>
+              <p className="text-[10px] text-gray-400">Permanent Nexora Salonos logo is active by default. You can change it anytime.</p>
             </div>
           </div>
 
@@ -233,7 +413,7 @@ export const UserProfileSettingsModal: React.FC<UserProfileSettingsModalProps> =
                 type="text"
                 value={formData.ownerName}
                 onChange={(e) => handleChange('ownerName', e.target.value)}
-                placeholder="e.g. Uma"
+                placeholder="e.g. Alex Morgan"
                 className={`w-full px-3.5 py-2.5 rounded-xl border text-xs bg-white focus:outline-none focus:ring-2 focus:ring-[#C20E5A]/20 transition-all ${
                   errors.ownerName ? 'border-rose-300 ring-2 ring-rose-100' : 'border-gray-200'
                 }`}
@@ -243,7 +423,7 @@ export const UserProfileSettingsModal: React.FC<UserProfileSettingsModalProps> =
             {/* WhatsApp Number */}
             <div className="space-y-1.5">
               <label className="text-xs font-bold text-gray-700 flex items-center justify-between">
-                <span>WhatsApp Number <span className="text-rose-500">*</span></span>
+                <span>WhatsApp Number</span>
                 {errors.whatsapp && <span className="text-rose-600 font-medium">{errors.whatsapp}</span>}
               </label>
               <input
@@ -260,7 +440,7 @@ export const UserProfileSettingsModal: React.FC<UserProfileSettingsModalProps> =
             {/* Date of Birth (DOB) */}
             <div className="space-y-1.5">
               <label className="text-xs font-bold text-gray-700 flex items-center justify-between">
-                <span>Date of Birth (DOB) <span className="text-rose-500">*</span></span>
+                <span>Date of Birth (DOB)</span>
                 {errors.dob && <span className="text-rose-600 font-medium">{errors.dob}</span>}
               </label>
               <input
@@ -276,7 +456,7 @@ export const UserProfileSettingsModal: React.FC<UserProfileSettingsModalProps> =
             {/* Pin Code */}
             <div className="space-y-1.5">
               <label className="text-xs font-bold text-gray-700 flex items-center justify-between">
-                <span>Pin Code / Postal Code <span className="text-rose-500">*</span></span>
+                <span>Pin Code / Postal Code</span>
                 {errors.postalCode && <span className="text-rose-600 font-medium">{errors.postalCode}</span>}
               </label>
               <input
@@ -293,14 +473,14 @@ export const UserProfileSettingsModal: React.FC<UserProfileSettingsModalProps> =
             {/* City */}
             <div className="space-y-1.5">
               <label className="text-xs font-bold text-gray-700 flex items-center justify-between">
-                <span>City <span className="text-rose-500">*</span></span>
+                <span>City</span>
                 {errors.city && <span className="text-rose-600 font-medium">{errors.city}</span>}
               </label>
               <input
                 type="text"
                 value={formData.city}
                 onChange={(e) => handleChange('city', e.target.value)}
-                placeholder="Mumbai"
+                placeholder="e.g. Mumbai"
                 className={`w-full px-3.5 py-2.5 rounded-xl border text-xs bg-white focus:outline-none focus:ring-2 focus:ring-[#C20E5A]/20 transition-all ${
                   errors.city ? 'border-rose-300 ring-2 ring-rose-100' : 'border-gray-200'
                 }`}
@@ -310,14 +490,14 @@ export const UserProfileSettingsModal: React.FC<UserProfileSettingsModalProps> =
             {/* Area / Locality */}
             <div className="space-y-1.5">
               <label className="text-xs font-bold text-gray-700 flex items-center justify-between">
-                <span>Area / Locality <span className="text-rose-500">*</span></span>
+                <span>Area / Locality</span>
                 {errors.areaLocality && <span className="text-rose-600 font-medium">{errors.areaLocality}</span>}
               </label>
               <input
                 type="text"
                 value={formData.areaLocality}
                 onChange={(e) => handleChange('areaLocality', e.target.value)}
-                placeholder="Bandra West"
+                placeholder="e.g. Bandra West"
                 className={`w-full px-3.5 py-2.5 rounded-xl border text-xs bg-white focus:outline-none focus:ring-2 focus:ring-[#C20E5A]/20 transition-all ${
                   errors.areaLocality ? 'border-rose-300 ring-2 ring-rose-100' : 'border-gray-200'
                 }`}
@@ -340,7 +520,10 @@ export const UserProfileSettingsModal: React.FC<UserProfileSettingsModalProps> =
               <input
                 type="checkbox"
                 checked={whatsappNotificationsEnabled}
-                onChange={(e) => setWhatsappNotificationsEnabled(e.target.checked)}
+                onChange={(e) => {
+                  dirty.current = true;
+                  setWhatsappNotificationsEnabled(e.target.checked);
+                }}
                 className="sr-only peer"
               />
               <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-600"></div>
@@ -357,9 +540,18 @@ export const UserProfileSettingsModal: React.FC<UserProfileSettingsModalProps> =
             </button>
             <button
               type="submit"
-              className="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#C20E5A] hover:bg-[#A30B4A] shadow-md shadow-[#C20E5A]/20 transition-all active:scale-95"
+              disabled={isSaving || isLoadingProfile}
+              className={`px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#C20E5A] hover:bg-[#A30B4A] shadow-md shadow-[#C20E5A]/20 transition-all active:scale-95 flex items-center gap-2 ${
+                isSaving || isLoadingProfile ? 'opacity-80 cursor-not-allowed' : ''
+              }`}
             >
-              Save Profile Settings
+              {isSaving && (
+                <svg className="animate-spin h-3.5 w-3.5 text-white" fill="none" viewBox="0 0 24 24">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                </svg>
+              )}
+              {isSaving ? 'Saving...' : 'Save Profile Settings'}
             </button>
           </div>
         </form>

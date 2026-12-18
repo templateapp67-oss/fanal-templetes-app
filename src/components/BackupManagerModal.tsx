@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { SalonProfile, SalonService, Stylist, Appointment, ClientRecord, LoyaltyConfig } from '../types';
+import { copyToClipboard } from '../lib/clipboard';
 
 export interface SalonConfigurationBackup {
   _metadata: {
@@ -87,7 +88,9 @@ export const BackupManagerModal: React.FC<BackupManagerModalProps> = ({
   const [restoreScope, setRestoreScope] = useState<'all' | 'config_only' | 'services_only' | 'team_only' | 'loyalty_only'>('all');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const storageKey = `${STORAGE_KEY_PREFIX}${profile.subdomain || 'default'}`;
+  const storageKey = profile.ownerId
+    ? `nexora:backup:${profile.ownerId}:${profile.subdomain || 'default'}`
+    : `${STORAGE_KEY_PREFIX}${profile.subdomain || 'default'}`;
 
   // Load history on open
   useEffect(() => {
@@ -189,11 +192,13 @@ export const BackupManagerModal: React.FC<BackupManagerModalProps> = ({
     }
   };
 
-  const handleCopyJson = () => {
+  const handleCopyJson = async () => {
     const payload = buildSnapshotPayload();
-    navigator.clipboard?.writeText(JSON.stringify(payload, null, 2));
-    setCopiedJson(true);
-    setTimeout(() => setCopiedJson(false), 2500);
+    const ok = await copyToClipboard(JSON.stringify(payload, null, 2));
+    if (ok) {
+      setCopiedJson(true);
+      setTimeout(() => setCopiedJson(false), 2500);
+    }
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -302,7 +307,7 @@ export const BackupManagerModal: React.FC<BackupManagerModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fade-in" id="backup-manager-modal">
       <div 
-        className="bg-white rounded-3xl shadow-2xl border border-gray-200 w-full max-w-3xl overflow-hidden flex flex-col max-h-[90vh] animate-scale-up"
+        className="bg-white rounded-3xl shadow-2xl border border-gray-200 w-full max-w-3xl overflow-hidden flex flex-col max-h-[90dvh] animate-scale-up"
         onClick={(e) => e.stopPropagation()}
       >
         {/* MODAL HEADER */}

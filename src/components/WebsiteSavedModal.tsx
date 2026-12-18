@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, Check, CheckCircle2, Copy, ExternalLink, LayoutDashboard, Loader2, X } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
+import { copyToClipboard } from '../lib/clipboard';
 
 interface WebsiteSavedModalProps {
   siteUrl: string;
@@ -53,18 +55,16 @@ export const WebsiteSavedModal: React.FC<WebsiteSavedModalProps> = ({
     setIsCopying(true);
     setCopyNotice(null);
 
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
-      await navigator.clipboard.writeText(siteUrl);
+    const ok = await copyToClipboard(siteUrl);
+    if (ok) {
       setCopyNotice({ type: 'success', message: 'Site link copied to clipboard!' });
-    } catch {
+    } else {
       setCopyNotice({
         type: 'error',
         message: 'Couldn’t copy automatically. Select the site link above and copy it manually.',
       });
-    } finally {
-      setIsCopying(false);
     }
+    setIsCopying(false);
   };
 
   const copied = copyNotice?.type === 'success';
@@ -78,7 +78,7 @@ export const WebsiteSavedModal: React.FC<WebsiteSavedModalProps> = ({
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
-      className="fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-lg max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-3xl border border-gray-200 bg-white p-0 text-[#151c27] shadow-2xl backdrop:bg-slate-950/60 backdrop:backdrop-blur-sm"
+      className="fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-1.5rem)] max-w-[min(32rem,95vw)] overflow-y-auto rounded-2xl border border-gray-200 bg-white p-0 text-[#151c27] shadow-2xl backdrop:bg-slate-950/60 backdrop:backdrop-blur-sm sm:w-[calc(100%-2rem)] sm:rounded-3xl"
     >
       <div className="relative p-6 sm:p-8">
         <button
@@ -113,6 +113,22 @@ export const WebsiteSavedModal: React.FC<WebsiteSavedModalProps> = ({
             onFocus={(event) => event.currentTarget.select()}
             className="w-full rounded bg-transparent p-1 font-mono text-xs text-gray-700 outline-none focus:ring-2 focus:ring-[#C20E5A]/30"
           />
+        </div>
+
+        <div className="my-6 flex items-center gap-4 rounded-xl border border-gray-200 bg-gray-50 p-3">
+          <div
+            data-testid="saved-site-qr"
+            data-qr-payload={siteUrl}
+            title="Scan to open your live website"
+            className="shrink-0 rounded-lg bg-white p-2 shadow-sm"
+          >
+            <QRCodeSVG value={siteUrl} size={88} level="M" aria-label="QR code for your live website link" />
+          </div>
+          <p className="text-xs leading-relaxed text-gray-600">
+            <span className="font-bold text-gray-800">Scan to open your live site.</span>
+            <br />
+            Print it for your counter or share it anywhere — it opens exactly the link above.
+          </p>
         </div>
 
         <a

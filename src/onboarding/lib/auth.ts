@@ -1,8 +1,9 @@
 import { supabase } from '../../lib/supabaseClient';
 import { normalizeGrowthReferralCode } from '../../lib/growthPartner';
 import {
+  buildSafeSignupMetadata,
   isValidEmail,
-  normalizePhone,
+  logSignupFailure,
   OnboardingError,
   phaseFromOnboardingState,
   toSafeAuthError,
@@ -89,8 +90,11 @@ export function onboardingAuthRedirectTo(): string | undefined {
 /**
  * Register with email + password via Supabase Auth. Returns
  * `confirmationRequired: true` when the project requires email verification
- * (user object but no session) — the UI then shows "check your inbox"
- * instead of treating it as a login.
+ * (a newly-created user object but no session) — the UI then shows "check
+ * your inbox" instead of treating it as a login. Supabase intentionally
+ * returns an obfuscated user with `identities: []` for an existing address in
+ * some configurations; that is an existing-account result, not a request to
+ * verify email.
  */
 export async function signUpWithEmail(
   client: OnboardingSupabaseClient = supabase as unknown as OnboardingSupabaseClient,
@@ -112,18 +116,21 @@ export async function signUpWithEmail(
     password: input.password,
     options: {
       ...(redirectTo ? { emailRedirectTo: redirectTo } : {}),
-      // `full_name` + `phone_number` are read straight out of
-      // `raw_user_meta_data` by the `handle_new_user()` trigger, so the new
-      // owner's `profiles` row is complete without a second client write.
-      data: {
-        full_name: input.fullName.trim(),
-        phone_number: normalizePhone(input.phone),
-        ...(input.attributionToken ? { growth_referral_token: input.attributionToken } : {}),
-      },
+      data: buildSafeSignupMetadata({
+        fullName: input.fullName,
+        phone: input.phone,
+        attributionToken: input.attributionToken,
+      }),
     },
   });
-  if (error) throw toSafeAuthError(error, 'signup');
+  if (error) {
+    logSignupFailure('onboarding auth.signUp', error);
+    throw toSafeAuthError(error, 'signup');
+  }
   if (!data?.user) throw toSafeAuthError(new Error('signup failed'), 'signup');
+  if (Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+    throw new OnboardingError('email-in-use', 'An account already exists with this email. Please log in.');
+  }
   return { viewer: viewerFromUser(data.user), confirmationRequired: !data.session };
 }
 

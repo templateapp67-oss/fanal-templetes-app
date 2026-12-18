@@ -1,3 +1,4 @@
+import { getTikTokValue } from '../utils/social.js';
 // ============================================================================
 // Frontend → Supabase sync mappers.
 //
@@ -33,6 +34,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { SalonProfile, SalonService, Stylist, LoyaltyConfig, RewardThreshold } from '../types.js';
 import { toDbId, withRetry, describeError, isAuthLikeFailure } from './autoSave.js';
+import { REQUIRED_ADVANCE_PERCENT } from './advanceDeposit.js';
 
 /** Namespaces keep the same logical id from colliding across tables. */
 export const SERVICE_ID_NAMESPACE = 'nexora-service';
@@ -75,14 +77,27 @@ export function applyWorkingHoursFromRow(
  * reach the database.
  */
 export function toProfileRow(profile: SalonProfile, ownerId: string) {
+  const sanitizePhone = (num: string | undefined | null) => {
+    if (!num) return '';
+    const trimmed = num.trim();
+    const startsWithPlus = trimmed.startsWith('+');
+    const digitsOnly = trimmed.replace(/[^\d]/g, '');
+    return startsWithPlus ? `+${digitsOnly}` : digitsOnly;
+  };
+
+  const cleanPhone = sanitizePhone(profile.phone || (profile as any).phone_number);
+  const cleanWhatsapp = sanitizePhone(profile.whatsapp || (profile as any).whatsapp_number);
+
   return {
     id: ownerId,
     business_type: profile.businessType,
     full_name: profile.ownerName,
     salon_name: profile.businessName,
     email: profile.email,
-    phone_number: profile.phone,
-    whatsapp: profile.whatsapp,
+    phone_number: cleanPhone,
+    phone: cleanPhone,
+    whatsapp: cleanWhatsapp,
+    whatsapp_number: cleanWhatsapp,
     whatsapp_notifications_enabled: profile.whatsappNotificationsEnabled ?? true,
     owner_role: profile.ownerRole,
     owner_photo_url: profile.ownerPhotoUrl,
@@ -104,18 +119,45 @@ export function toProfileRow(profile: SalonProfile, ownerId: string) {
     instagram_handle: profile.instagramHandle,
     facebook_page: profile.facebookPage ?? null,
     youtube_channel: profile.youtubeChannel ?? null,
-    tiktok_profile: profile.tiktokProfile ?? null,
+    tiktok_profile: getTikTokValue(profile),
     google_business_url: profile.googleBusinessUrl ?? null,
     theme_preset: profile.themePreset,
     theme_accent_key: profile.themeAccentKey ?? null,
     custom_accent_color: profile.customAccentColor ?? null,
-    require_deposit: profile.requireDeposit,
-    deposit_percentage: profile.depositPercentage,
+    primary_color: profile.primaryColor ?? null,
+    secondary_color: profile.secondaryColor ?? null,
+    background_color: profile.backgroundColor ?? null,
+    heading_style: profile.headingStyle ?? null,
+    button_style: profile.buttonStyle ?? null,
+    border_radius: profile.borderRadius ?? null,
+    appearance: profile.appearance ?? null,
+    // `require_deposit` is the owner's switch (pay now vs. pay at the counter)
+    // and is preserved exactly; a missing value falls back to the
+    // salon_booking_settings default of "required".
+    //
+    // The PERCENTAGE is not a switch. It is fixed at 25 by
+    // salon_booking_settings_deposit_25_check, so it is written from the single
+    // constant instead of from editor state — a stale 20 here is what produced
+    // `23514 … salon_booking_settings_deposit_25_check` and rolled the whole
+    // save transaction back.
+    require_deposit: typeof profile.requireDeposit === 'boolean' ? profile.requireDeposit : true,
+    deposit_percentage: REQUIRED_ADVANCE_PERCENT,
     // Home-service toggle/charge/radius (edited in Side Panel Customizer) —
     // previously stored only in localStorage, so it silently reset after a
     // reload and never reached the public site served from the database.
     home_service: profile.homeService ?? null,
+    vip_experience: profile.vipExperience ?? null,
     offers: profile.offers ?? [],
+    custom_favicon_url: profile.customFaviconUrl ?? null,
+    custom_favicon: profile.customFaviconUrl ?? null,
+    favicon_url: profile.customFaviconUrl ?? null,
+    social_share_image_url: profile.socialShareImageUrl ?? null,
+    social_share_image: profile.socialShareImageUrl ?? null,
+    seo_keywords: profile.seoKeywords ?? null,
+    seo_title: profile.seoTitle ?? null,
+    seo_description: profile.seoDescription ?? null,
+    heading_font: profile.headingFont ?? null,
+    body_font: profile.bodyFont ?? null,
     working_hours: buildWorkingHours(profile),
     updated_at: new Date().toISOString(),
   };
@@ -264,6 +306,97 @@ export const SALON_SYNC_TABLES = [
  * that after a successful hydrate so a half-loaded client can never wipe rows
  * it hasn't seen yet).
  */
+/**
+ * Helper to identify if an error is specifically an unrecognized/missing column error
+ * (and NOT a not-null constraint violation, unique constraint, or missing table).
+ */
+export function isMissingColumnError(errMsg: string): string | null {
+  if (!errMsg) return null;
+  if (
+    /null value in column/i.test(errMsg) ||
+    /violates not-null constraint/i.test(errMsg) ||
+    /violates/i.test(errMsg) ||
+    /duplicate key/i.test(errMsg) ||
+    /permission denied/i.test(errMsg) ||
+    (/schema cache/i.test(errMsg) && /table/i.test(errMsg))
+  ) {
+    return null;
+  }
+
+  // 1. PostgREST "Could not find the 'xyz' column of 'table' in the schema cache"
+  const m1 = errMsg.match(/Could not find the '([^']+)' column of/i);
+  if (m1 && m1[1]) return m1[1];
+
+  // 2. PostgreSQL "column 'xyz' does not exist" OR "column 'xyz' of relation 'abc' does not exist"
+  const m2 = errMsg.match(/column ["']?([a-zA-Z0-9_]+)["']?(?:\s+of\s+relation\s+\S+)?\s+does not exist/i);
+  if (m2 && m2[1]) return m2[1];
+
+  // 3. PostgreSQL table.column: "column table.xyz does not exist"
+  const m3 = errMsg.match(/column\s+\w+\.([a-zA-Z0-9_]+)\s+does not exist/i);
+  if (m3 && m3[1]) return m3[1];
+
+  return null;
+}
+
+/**
+ * Resilient upsert helper that handles schema cache differences (e.g. missing columns).
+ */
+export async function resilientClientUpsert(
+  db: SupabaseClient,
+  table: string,
+  payload: Record<string, any> | Array<Record<string, any>>,
+  conflictOption?: { onConflict?: string }
+): Promise<{ error?: any }> {
+  let currentPayload = Array.isArray(payload)
+    ? payload.map((p) => ({ ...p }))
+    : { ...payload };
+
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const query = db.from(table).upsert(currentPayload as any, conflictOption);
+    const res = await query;
+    if (!res.error) return { error: null };
+
+    const errMsg = String(res.error.message || '');
+    const missingCol = isMissingColumnError(errMsg);
+
+    if (missingCol) {
+      if (missingCol === 'owner_id' || missingCol === 'user_id' || missingCol === 'organization_id') {
+        return { error: res.error };
+      }
+      if (missingCol === 'id') {
+        const sample = Array.isArray(currentPayload) ? currentPayload[0] : currentPayload;
+        const fallbackConflict =
+          sample && typeof sample === 'object'
+            ? (['owner_id', 'user_id', 'slug', 'subdomain'] as const).find((k) => k in sample && sample[k] != null)
+            : undefined;
+        if (!fallbackConflict) {
+          return { error: res.error };
+        }
+        conflictOption = { onConflict: fallbackConflict };
+      }
+      let removedAny = false;
+      if (Array.isArray(currentPayload)) {
+        currentPayload.forEach((item) => {
+          if (missingCol in item) {
+            delete item[missingCol];
+            removedAny = true;
+          }
+        });
+      } else {
+        if (missingCol in currentPayload) {
+          delete currentPayload[missingCol];
+          removedAny = true;
+        }
+      }
+      if (removedAny) continue;
+    }
+
+    return { error: res.error };
+  }
+
+  return { error: new Error(`Upsert to ${table} failed after stripping unrecognised columns`) };
+}
+
 export async function syncSalonToSupabase(
   db: SupabaseClient,
   payload: SalonSyncPayload,
@@ -314,24 +447,28 @@ export async function syncSalonToSupabase(
 
     await Promise.all([
       runOp('profiles', 'save salon profile', () =>
-        db.from('profiles').upsert(toProfileRow(profile, ownerId))
+        resilientClientUpsert(db, 'profiles', toProfileRow(profile, ownerId), { onConflict: 'id' })
       ),
 
       serviceRows.length
-        ? runOp('services', 'save services & pricing', () => db.from('services').upsert(serviceRows))
+        ? runOp('services', 'save services & pricing', () =>
+            resilientClientUpsert(db, 'services', serviceRows, { onConflict: 'id' })
+          )
         : Promise.resolve(),
 
       stylistRows.length
-        ? runOp('stylists', 'save stylists', () => db.from('stylists').upsert(stylistRows))
+        ? runOp('stylists', 'save stylists', () =>
+            resilientClientUpsert(db, 'stylists', stylistRows, { onConflict: 'id' })
+          )
         : Promise.resolve(),
 
       runOp('loyalty_config', 'save loyalty settings', () =>
-        db.from('loyalty_config').upsert(toLoyaltyConfigDbRow(loyaltyConfig, ownerId))
+        resilientClientUpsert(db, 'loyalty_config', toLoyaltyConfigDbRow(loyaltyConfig, ownerId), { onConflict: 'owner_id' })
       ),
 
       rewardRows.length
         ? runOp('loyalty_rewards', 'save loyalty rewards', () =>
-            db.from('loyalty_rewards').upsert(rewardRows)
+            resilientClientUpsert(db, 'loyalty_rewards', rewardRows, { onConflict: 'id' })
           )
         : Promise.resolve(),
 

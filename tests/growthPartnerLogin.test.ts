@@ -72,6 +72,8 @@ import {
   GrowthPartnerLoginUnauthorized,
   GrowthPartnerLoginVerifying,
   GrowthPartnerAdminReviewPanel,
+  GrowthPartnerSignupForm,
+  validateGrowthPartnerSignupInput,
 } from '../src/components/GrowthPartnerLogin';
 
 const PARTNER_A = 'a0000000-0000-4000-8000-000000000001';
@@ -163,11 +165,12 @@ test('the login resolver maps (session, backend role) to exactly one state', () 
   assert.equal(login({ userId: '' }), 'signed-out');
   // 4. Normal user (zero partner rows from RLS) → unauthorized.
   assert.equal(login({ partnerRow: null }), 'unauthorized');
-  // A submitted-but-unapproved application is its own state, never a grant.
-  assert.equal(login({ partnerRow: null, applicationStatus: 'pending' }), 'pending-review');
-  // A decided application that produced no partner row is still unauthorized.
+  // A completed application waits for admin approval; it is never a client
+  // side access grant.
+  assert.equal(login({ partnerRow: null, applicationStatus: 'pending' }), 'pending');
+  // A rejected application remains closed for that account.
   assert.equal(login({ partnerRow: null, applicationStatus: 'approved' }), 'unauthorized');
-  assert.equal(login({ partnerRow: null, applicationStatus: 'rejected' }), 'unauthorized');
+  assert.equal(login({ partnerRow: null, applicationStatus: 'rejected' }), 'rejected');
   // An active partner row wins over any application status.
   assert.equal(login({ applicationStatus: 'pending' }), 'granted');
   // 5. Inactive partner → denied (not granted).
@@ -486,7 +489,11 @@ test('4. a normal user gets the unauthorized state on the login route, never par
   );
   assert.match(html, new RegExp(GROWTH_PARTNER_LOGIN_UNAUTHORIZED_TITLE));
   assert.match(html, new RegExp(GROWTH_PARTNER_LOGIN_UNAUTHORIZED_BODY));
-  assert.match(html, /Sign in with a different account/);
+  // Both ways forward are visible: Sign Up (Become a Growth Partner) and a
+  // clear, direct Sign In (Login) option — not the old switch-account wording.
+  assert.match(html, /Become a Growth Partner/);
+  assert.match(html, /Sign In/);
+  assert.doesNotMatch(html, /Sign in with a different account/);
   assert.doesNotMatch(html, /Your referral code/);
   assert.doesNotMatch(html, /ALPHA01/);
 });
@@ -635,4 +642,78 @@ test('the admin queue says so when nothing is waiting, and surfaces failures', (
     })
   );
   assert.match(failed, /permission denied for function/);
+});
+
+test('Growth Partner signup validation catches missing fields and highlights specific errors', () => {
+  const emptyErrors = validateGrowthPartnerSignupInput({});
+  assert.equal(emptyErrors.fullName, 'Enter your full name.');
+  assert.equal(emptyErrors.email, 'Enter your email address.');
+  assert.equal(emptyErrors.password, 'Enter a password.');
+  assert.equal(emptyErrors.kycDocumentType, 'Select a KYC document type.');
+  assert.equal(emptyErrors.kycDocumentReference, 'Enter your KYC reference number.');
+
+  const invalidEmail = validateGrowthPartnerSignupInput({
+    fullName: 'Asha Sharma',
+    email: 'not-an-email',
+    password: 'password123',
+    kycDocumentType: 'pan',
+    kycDocumentReference: 'ABCDE1234F',
+  });
+  assert.equal(invalidEmail.email, 'Enter a valid email address.');
+  assert.equal(invalidEmail.fullName, undefined);
+  assert.equal(invalidEmail.password, undefined);
+  assert.equal(invalidEmail.kycDocumentType, undefined);
+  assert.equal(invalidEmail.kycDocumentReference, undefined);
+
+  const shortPass = validateGrowthPartnerSignupInput({
+    fullName: 'Asha Sharma',
+    email: 'asha@example.com',
+    password: 'short',
+    kycDocumentType: 'pan',
+    kycDocumentReference: 'ABCDE1234F',
+  });
+  assert.equal(shortPass.password, 'Password must be at least 8 characters.');
+
+  const missingKycRef = validateGrowthPartnerSignupInput({
+    fullName: 'Asha Sharma',
+    email: 'asha@example.com',
+    password: 'securepassword123',
+    kycDocumentType: 'pan',
+    kycDocumentReference: '',
+  });
+  assert.equal(missingKycRef.kycDocumentReference, 'Enter your KYC reference number.');
+
+  const valid = validateGrowthPartnerSignupInput({
+    fullName: 'Asha Sharma',
+    email: 'asha@example.com',
+    password: 'securepassword123',
+    kycDocumentType: 'pan',
+    kycDocumentReference: 'ABCDE1234F',
+  });
+  assert.deepEqual(valid, {});
+});
+
+test('Growth Partner signup form renders inline field errors for failed validation', () => {
+  const html = render(
+    React.createElement(GrowthPartnerSignupForm, {
+      busy: false,
+      formError: '',
+      success: '',
+      fieldErrors: {
+        fullName: 'Enter your full name.',
+        email: 'Enter a valid email address.',
+        password: 'Password must be at least 8 characters.',
+        kycDocumentType: 'Select a KYC document type.',
+        kycDocumentReference: 'Enter your KYC reference number.',
+      },
+      onSubmit: () => {},
+      onBack: () => {},
+    })
+  );
+
+  assert.match(html, /Enter your full name\./);
+  assert.match(html, /Enter a valid email address\./);
+  assert.match(html, /Password must be at least 8 characters\./);
+  assert.match(html, /Select a KYC document type\./);
+  assert.match(html, /Enter your KYC reference number\./);
 });

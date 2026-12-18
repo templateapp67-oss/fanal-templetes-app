@@ -13,12 +13,79 @@ export interface GrowthPartnerProfileData {
   approval_status: string;
   joined_at: string;
 }
-/** Structural interface keeps Auth and Storage paths testable without privileged keys. */
+/** The four social networks the profile form renders as individual inputs. */
+export interface PartnerSocialLinks {
+  instagram: string;
+  linkedin: string;
+  facebook: string;
+  twitter: string;
+}
+export interface PartnerAccountSettings {
+  agency_name: string; whatsapp_phone: string | null; city: string; state: string; public_bio: string; full_address: string; alternate_phone: string | null; website_url: string | null; social_handles: string; social_links?: PartnerSocialLinks | null; kyb_status?: string;
+  payout_method: 'upi' | 'bank_transfer' | 'paypal' | null; payout_account_name: string | null; payout_account_number: string | null; payout_ifsc: string | null; payout_upi_id: string | null;
+  bank_name?: string | null; bank_branch?: string | null; swift_code?: string | null; pan_number?: string | null;
+  notify_email?: boolean; notify_whatsapp?: boolean; notify_sms?: boolean; two_factor_enabled?: boolean;
+  /** UI-only "confirm account number" echo — validated client-side, never persisted. */
+  payout_confirm_account_number?: string | null;
+}
+
+export const SOCIAL_LINK_KEYS = ['instagram', 'linkedin', 'facebook', 'twitter'] as const;
+
+export function emptySocialLinks(): PartnerSocialLinks {
+  return { instagram: '', linkedin: '', facebook: '', twitter: '' };
+}
+
+/** Normalize whatever the backend returns into the four-key shape. */
+export function normalizeSocialLinks(value: unknown): PartnerSocialLinks {
+  const links = emptySocialLinks();
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    for (const key of SOCIAL_LINK_KEYS) {
+      const entry = (value as Record<string, unknown>)[key];
+      if (typeof entry === 'string') links[key] = entry;
+    }
+  }
+  return links;
+}
+
+/**
+ * "Instagram, LinkedIn, Facebook" style free text → the closest structured
+ * guess. One-time migration aid for rows saved before social_links existed;
+ * never shown as an input again.
+ */
+export function socialHandlesToLinks(legacy: string | null | undefined): PartnerSocialLinks {
+  const links = emptySocialLinks();
+  const text = String(legacy || '').toLowerCase();
+  const pair = /([a-z]+)\s*[:=]\s*([^\s,;]+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = pair.exec(text))) {
+    const network = match[1].replace(/[^a-z]/g, '');
+    if ((SOCIAL_LINK_KEYS as readonly string[]).includes(network)) {
+      const key = network as keyof PartnerSocialLinks;
+      if (!links[key]) links[key] = match[2];
+    }
+  }
+  return links;
+}
+
+/**
+ * Structural interface keeps Auth, MFA and Storage paths testable without
+ * privileged keys. The `mfa`/`signInWithPassword` arms are optional: a
+ * deployment (or an old client bundle) without them degrades to honest
+ * "unavailable" errors instead of breaking the whole page.
+ */
 export interface GrowthPartnerProfileClient {
   rpc: (name: string, args?: Record<string, unknown>) => PromiseLike<{ data: any; error: any }>;
   auth: {
     getUser: () => Promise<{ data: { user: any }; error: any }>;
-    updateUser: (attributes: { email: string }, options?: { emailRedirectTo?: string }) => Promise<{ data: any; error: any }>;
+    updateUser: (attributes: { email?: string; password?: string }, options?: { emailRedirectTo?: string }) => Promise<{ data: any; error: any }>;
+    signInWithPassword?: (credentials: { email: string; password: string }) => Promise<{ data: any; error: any }>;
+    mfa?: {
+      listFactors: () => Promise<{ data: { all?: any[]; factors?: any[]; totp?: any[]; phone?: any[] } | null; error: any }>;
+      enroll: (attrs: { factorType: 'totp'; friendlyName?: string; issuer?: string }) => Promise<{ data: any; error: any }>;
+      challenge: (attrs: { factorId: string }) => Promise<{ data: any; error: any }>;
+      verify: (attrs: { factorId: string; challengeId: string; code: string }) => Promise<{ data: any; error: any }>;
+      unenroll: (attrs: { factorId: string }) => Promise<{ data: any; error: any }>;
+    };
   };
   storage: { from: (bucket: string) => {
     upload: (path: string, file: Blob, options: Record<string, unknown>) => Promise<{ error: any }>;
@@ -28,18 +95,113 @@ export interface GrowthPartnerProfileClient {
 }
 const defaultClient = supabase as unknown as GrowthPartnerProfileClient;
 
+
 export async function fetchGrowthPartnerProfile(client: GrowthPartnerProfileClient = defaultClient): Promise<GrowthPartnerProfileData> {
   const { data, error } = await client.rpc('get_my_growth_partner_profile');
-  if (error || !data) throw new Error(safePartnerErrorMessage(error, 'Could not load your partner profile. Please retry.'));
+  if (error || !data || typeof data !== 'object') {
+    throw new Error(safePartnerErrorMessage(error, 'Could not load your partner profile. Please retry.'));
+  }
   return data as GrowthPartnerProfileData;
 }
-export function growthPartnerPhotoUrl(path: string | null, client: GrowthPartnerProfileClient = defaultClient): string {
-  if (!path || !/^[a-f0-9-]{36}\/[a-f0-9-]{36}\.(jpg|png|webp)$/.test(path)) return '';
-  return client.storage.from('partner-avatars').getPublicUrl(path).data.publicUrl;
+
+export async function fetchPartnerAccountSettings(client: GrowthPartnerProfileClient = defaultClient): Promise<PartnerAccountSettings> {
+  const { data, error } = await client.rpc('get_my_partner_account_settings');
+  if (error || !data || typeof data !== 'object') {
+    throw new Error(safePartnerErrorMessage(error, 'Could not load account settings. Please retry.'));
+  }
+  return data as PartnerAccountSettings;
+}
+
+export async function savePartnerAccountSettings(patch: Partial<PartnerAccountSettings>, client: GrowthPartnerProfileClient = defaultClient): Promise<PartnerAccountSettings> {
+  const { data, error } = await client.rpc('save_my_partner_account_settings', { p_patch: patch });
+  if (error || !data || typeof data !== 'object') {
+    throw new Error(safePartnerErrorMessage(error, 'Could not save account settings. Please retry.'));
+  }
+  return data as PartnerAccountSettings;
+}
+export function growthPartnerPhotoUrl(path: string | null | undefined, client: GrowthPartnerProfileClient = defaultClient): string {
+  if (!path || typeof path !== 'string') return '';
+  const trimmed = path.trim();
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) {
+    // Only permit trusted supabase storage URLs for partner avatars or current origin
+    if (trimmed.includes('/storage/v1/object/public/partner-avatars/') || trimmed.includes('/partner-avatars/')) {
+      return trimmed;
+    }
+    return '';
+  }
+  if (/^(data:image\/|blob:)/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (!/^[a-f0-9-]{36}\/[a-f0-9-]{36}\.(jpg|png|webp|jpeg)$/i.test(trimmed)) {
+    // Also allow paths like <uuid>/<filename> with standard image extension
+    if (/^[a-f0-9-]{36}\/[^/]+\.(jpg|jpeg|png|webp)$/i.test(trimmed)) {
+      try {
+        return client.storage.from('partner-avatars').getPublicUrl(trimmed).data.publicUrl;
+      } catch {
+        return '';
+      }
+    }
+    return '';
+  }
+  return client.storage.from('partner-avatars').getPublicUrl(trimmed).data.publicUrl;
+}
+
+export function resolvePartnerAvatarUrl(
+  input:
+    | {
+        avatarUrl?: string | null;
+        profilePhoto?: string | null;
+        avatar_url?: string | null;
+        profile_photo?: string | null;
+        photo_path?: string | null;
+        partnerProfile?: { photo_path?: string | null; avatar_url?: string | null; profile_photo?: string | null } | null;
+        user?: any;
+      }
+    | string
+    | null
+    | undefined,
+  client: GrowthPartnerProfileClient = defaultClient
+): string {
+  if (!input) return '';
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (!trimmed) return '';
+    if (/^https?:\/\//i.test(trimmed) || /^(data:image\/|blob:)/i.test(trimmed)) {
+      return trimmed;
+    }
+    return growthPartnerPhotoUrl(trimmed, client);
+  }
+
+  const candidate =
+    input.avatarUrl ||
+    input.profilePhoto ||
+    input.avatar_url ||
+    input.profile_photo ||
+    input.photo_path ||
+    input.partnerProfile?.photo_path ||
+    input.partnerProfile?.avatar_url ||
+    input.partnerProfile?.profile_photo ||
+    input.user?.user_metadata?.avatar_url ||
+    input.user?.user_metadata?.profile_photo ||
+    input.user?.user_metadata?.photo_url ||
+    input.user?.user_metadata?.picture ||
+    input.user?.avatar_url ||
+    input.user?.profile_photo ||
+    input.user?.photo_url ||
+    '';
+
+  if (!candidate || typeof candidate !== 'string') return '';
+  const trimmed = candidate.trim();
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed) || /^(data:image\/|blob:)/i.test(trimmed)) {
+    return trimmed;
+  }
+  return growthPartnerPhotoUrl(trimmed, client);
 }
 
 export async function saveGrowthPartnerProfile(input: {
-  fullName: string; phone: string; expectedUserId: string; photo?: Blob | null; removePhoto?: boolean;
+  fullName: string; phone: string; expectedUserId?: string; photo?: Blob | null; removePhoto?: boolean;
 }, client: GrowthPartnerProfileClient = defaultClient): Promise<GrowthPartnerProfileData> {
   const fullName = input.fullName.trim();
   const phone = input.phone.replace(/[\s().-]/g, '');
@@ -48,8 +210,13 @@ export async function saveGrowthPartnerProfile(input: {
   if (input.photo && (!['image/jpeg', 'image/png', 'image/webp'].includes(input.photo.type) || input.photo.size > 5 * 1024 * 1024)) throw new Error('Choose a JPG, PNG or WebP image no larger than 5 MB.');
   const verifyViewer = async () => {
     const { data, error } = await client.auth.getUser();
-    if (error || !data.user || data.user.id !== input.expectedUserId) throw new Error('Your session changed. Reload your profile before saving.');
-    return data.user.id as string;
+    const userId = data.user?.id as string | undefined;
+    if (error || !userId) throw new Error('Sign in again before saving your partner profile.');
+
+    // Only the known legacy placeholder is exempt from the stale-session guard.
+    const expected = String(input.expectedUserId || '').trim();
+    if (expected && userId !== expected) throw new Error('Your session changed. Reload your profile before saving.');
+    return userId;
   };
   const id = await verifyViewer();
   const patch: Record<string, unknown> = { full_name: fullName, phone: phone || null };
@@ -68,7 +235,12 @@ export async function saveGrowthPartnerProfile(input: {
     await verifyViewer();
     attemptedSave = true;
     const { data, error } = await client.rpc('save_my_growth_partner_profile', { p_patch: patch });
-    if (error || !data) throw new Error(safePartnerErrorMessage(error, 'Could not save your partner profile. Please retry.'));
+    if (error || !data) {
+      // Keep the original Supabase error in DevTools; the UI still gets a safe,
+      // actionable message and never exposes a service-role credential.
+      console.error('Partner profile save error:', error ?? new Error('Profile RPC returned no data'));
+      throw new Error(safePartnerErrorMessage(error, 'Could not save your partner profile. Please retry.'));
+    }
     return data as GrowthPartnerProfileData;
   } catch (error) {
     // Never delete a successfully committed photo after a lost RPC response.
@@ -86,18 +258,27 @@ export async function saveGrowthPartnerProfile(input: {
   }
 }
 
-/** Auth, never profiles.email: Supabase owns identity verification and confirmation. */
-export async function requestGrowthPartnerEmailChange(email: string, expectedUserId: string, client: GrowthPartnerProfileClient = defaultClient): Promise<void> {
+/**
+ * Auth, never profiles.email: Supabase owns identity verification and
+ * confirmation. `currentEmail` (when provided) hardens the duplicate guard
+ * with what the form displayed, in addition to the session's own address.
+ */
+export async function requestGrowthPartnerEmailChange(email: string, expectedUserId: string, client: GrowthPartnerProfileClient = defaultClient, currentEmail?: string): Promise<void> {
   const value = email.trim();
   if (value.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) throw new Error('Enter a valid email address.');
   const { data, error } = await client.auth.getUser();
   if (error || data.user?.id !== expectedUserId) throw new Error('Your session changed. Reload your profile before continuing.');
-  if (data.user?.email?.toLowerCase() === value.toLowerCase()) throw new Error('Enter a different email address.');
+  const sessionEmail = String(data.user?.email || '');
+  const duplicates = [sessionEmail, String(currentEmail || '')]
+    .filter(Boolean)
+    .map((entry) => entry.toLowerCase());
+  if (duplicates.includes(value.toLowerCase())) throw new Error('Enter a different email address.');
   const result = await client.auth.updateUser({ email: value }, {
     emailRedirectTo: typeof window !== 'undefined' ? `${window.location.origin}/partner/profile` : undefined,
   });
   if (result.error) {
     if (result.error.status === 501 || /live Supabase Auth/.test(result.error.message || '')) throw new Error('Email changes require a live Supabase Auth connection.');
+    if (result.error.status === 422 || /already.*registered|same.*email/i.test(result.error.message || '')) throw new Error('That email is already in use. Enter a different address.');
     throw new Error('Could not request an email change. Sign in again and retry.');
   }
 }

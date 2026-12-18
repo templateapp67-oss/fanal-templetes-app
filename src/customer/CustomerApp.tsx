@@ -22,10 +22,10 @@ import { Bell, CalendarDays, Compass, LogOut, QrCode, Sparkles, User, Wallet } f
 import { customerPath, matchCustomerRoute, normalizePath, type CustomerSection } from '../lib/router';
 import { currentCustomerUser, customerBackendConnected, getSalon, invalidateCustomerData } from '../lib/customer/api';
 import { readLocation } from '../lib/customer/deviceStore';
-import { supabase } from '../lib/supabaseClient';
+import { supabase, isMockSupabase } from '../lib/supabaseClient';
 import { ACCENT_PALETTES, type AccentPaletteKey } from '../themeAccents';
 import type { CustomerSalon } from '../lib/customer/types';
-import { AuthScreen } from './screens/Auth';
+import { AuthScreen, type CustomerAuthMode } from './screens/Auth';
 import { HomeScreen, SalonScreen, type SalonTab } from './screens/Discover';
 import { BookingFlow } from './screens/Book';
 import { BookingsScreen } from './screens/Bookings';
@@ -40,6 +40,10 @@ import { referralCodeFromQuery } from '../lib/referralQuery';
 export interface CustomerAppProps {
   /** Current path, from the same `usePathRoute` the owner app uses. */
   path: string;
+  /** Hosted inside a salon template dialog; navigation stays inside that dialog. */
+  embedded?: boolean;
+  desktopLayout?: boolean;
+  initialServiceIds?: string[];
   navigate: (to: string) => void;
   /**
    * Accent from the tenant the request arrived on (white-label subdomain), so a
@@ -63,13 +67,14 @@ const NAV: Array<{ section: CustomerSection; label: string; icon: React.ReactNod
 /** Screens that are meaningless without an account (booking is the whole point). */
 const PRIVATE: CustomerSection[] = ['bookings', 'booking', 'profile', 'settings', 'wallet', 'qr', 'pass', 'membership', 'referral', 'notifications', 'favourites', 'reviews', 'offers'];
 
-export const CustomerApp: React.FC<CustomerAppProps> = ({ path, navigate, accentHex: tenantAccentHex = '', tenantSubdomain = '', tenantName = '' }) => {
+export const CustomerApp: React.FC<CustomerAppProps> = ({ path, navigate, accentHex: tenantAccentHex = '', tenantSubdomain = '', tenantName = '', embedded = false, desktopLayout = false, initialServiceIds = [] }) => {
   const route = useMemo(() => matchCustomerRoute(path), [path]);
   const [session, setSession] = useState<{ id: string; email?: string } | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
   const [refreshToken, setRefreshToken] = useState(0);
+  const [bookingServiceIds, setBookingServiceIds] = useState<string[]>(initialServiceIds);
   const [salon, setSalon] = useState<CustomerSalon | null>(null);
-  const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
+  const [authMode, setAuthMode] = useState<CustomerAuthMode>('login');
   const [pendingAfterAuth, setPendingAfterAuth] = useState('');
 
   // The session is read once here and pushed down; screens never call
@@ -100,6 +105,29 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ path, navigate, accent
     return () => window.removeEventListener('focus', onFocus);
   }, []);
 
+  // A reset email links back to `/app/auth` with a recovery token. Supabase
+  // Auth exchanges it, persists the recovery session and fires
+  // PASSWORD_RECOVERY — without this listener the customer lands on the sign-in
+  // form holding a session they cannot use and no field to set a password in, so
+  // the reset flow dead-ends exactly where it used to not exist at all.
+  useEffect(() => {
+    if (isMockSupabase || typeof supabase.auth?.onAuthStateChange !== 'function') return;
+    const { data } = supabase.auth.onAuthStateChange((event: string, changed: any) => {
+      if (event !== 'PASSWORD_RECOVERY') return;
+      const user = changed?.user;
+      if (user?.id) {
+        setSession({ id: String(user.id), email: user.email ?? undefined });
+        setRefreshToken((token) => token + 1);
+      }
+      // Keep whatever screen the customer was heading to: after the password is
+      // saved, `onAuthenticated` resumes that target instead of dumping them on
+      // the home rail.
+      setAuthMode('reset');
+      navigate(customerPath('auth'));
+    });
+    return () => data?.subscription?.unsubscribe?.();
+  }, [navigate]);
+
   const go = useCallback(
     (section: CustomerSection, id = '', tab = '') => navigate(customerPath(section, id, tab)),
     [navigate]
@@ -116,8 +144,8 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ path, navigate, accent
   }, [tenantSubdomain, path, navigate]);
 
   const requireAuth = useCallback(
-    (returnTo: string) => {
-      setAuthMode('login');
+    (returnTo: string, mode: CustomerAuthMode = 'login') => {
+      setAuthMode(mode);
       setPendingAfterAuth(returnTo);
       go('auth');
     },
@@ -170,7 +198,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ path, navigate, accent
 
   // Tenant palette first, then the salon row's own palette once it loads — the
   // same `profiles.theme_accent_key` value, resolved by the same table.
-  const accentHex = useMemo(() => (salon ? accentFrom(salon) : tenantAccentHex || DEFAULT_ACCENT), [salon, tenantAccentHex]);
+  const accentHex = useMemo(() => (embedded && tenantAccentHex ? tenantAccentHex : salon ? accentFrom(salon) : tenantAccentHex || DEFAULT_ACCENT), [salon, tenantAccentHex, embedded]);
   const location = useMemo(() => readLocation(session?.id), [session?.id, refreshToken, path]);
   const needsLocation = route.section === 'book' && !location?.city;
   const needsAuth = !session && (PRIVATE.includes(route.section) || route.section === 'book');
@@ -207,7 +235,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ path, navigate, accent
               <div>
                 <p className="text-base font-extrabold text-slate-900">Sign in to open your salon account</p>
                 <p className={`text-sm mt-1 ${MUTED_CLASS}`}>
-                  Your bookings, wallet and notifications are read from your own rows in this project's Supabase — so the app needs to know it is you.
+                  Sign in to manage your appointments, rewards, favorites and notifications.
                 </p>
               </div>
             </div>
@@ -218,8 +246,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ path, navigate, accent
               <Button
                 variant="secondary"
                 onClick={() => {
-                  setAuthMode('signup');
-                  requireAuth(path);
+                  requireAuth(path, 'signup');
                 }}
               >
                 Create an account
@@ -272,7 +299,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ path, navigate, accent
             refreshToken={refreshToken}
             onBack={() => go('home')}
             onTab={(tab) => go('salon', route.id, tab)}
-            onBook={() => go('book', route.id)}
+            onBook={(ids) => { setBookingServiceIds(ids || []); go('book', route.id); }}
             onRequireAuth={() => requireAuth(customerPath('salon', route.id))}
           />
         );
@@ -280,6 +307,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ path, navigate, accent
         return (
           <BookingFlow
             salonId={route.id}
+            initialServiceIds={bookingServiceIds}
             userId={session?.id}
             email={session?.email}
             accentHex={accentHex}
@@ -357,7 +385,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ path, navigate, accent
               <div>
                 <p className="text-sm font-bold text-slate-900">{session?.email || 'Signed in'}</p>
                 <p className={`text-xs ${MUTED_CLASS}`}>
-                  Session from Supabase Auth · id <span className="font-mono">{String(session?.id || '').slice(0, 8)}…</span>
+                  Manage your personal details and preferences.
                 </p>
               </div>
               <div className="flex gap-2">
@@ -404,15 +432,15 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ path, navigate, accent
   })();
 
   return (
-    <div className="min-h-screen bg-slate-50" style={{ backgroundImage: `radial-gradient(1200px 400px at 50% -10%, ${hexToRgba(accentHex, 0.1)}, transparent)` }}>
-      <div className="max-w-2xl mx-auto px-4 pt-5 pb-28">
+    <div className={embedded ? 'customer-embedded bg-slate-50' : 'min-h-dvh bg-slate-50'} style={{ backgroundImage: `radial-gradient(1200px 400px at 50% -10%, ${hexToRgba(accentHex, 0.1)}, transparent)` }}>
+      <div className={desktopLayout ? "customer-desktop-content px-6 py-6" : "max-w-2xl mx-auto px-4 pt-5 pb-28"}>
         <header className="flex items-center justify-between gap-3 mb-5">
-          <button type="button" onClick={() => go('home')} className="flex items-center gap-2.5 min-w-0 text-left">
-            <span className="w-9 h-9 rounded-2xl grid place-items-center text-white shrink-0" style={{ backgroundColor: accentHex }}>
+          <button id="customer-header-brand-btn" type="button" onClick={() => go('home')} className="flex items-center gap-2.5 min-w-0 text-left min-h-[44px] cursor-pointer rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-300">
+            <span className="w-10 h-10 rounded-2xl grid place-items-center text-white shrink-0" style={{ backgroundColor: accentHex }}>
               <Sparkles className="w-5 h-5" />
             </span>
             <span className="min-w-0">
-              <span className="block text-sm font-extrabold text-slate-900 truncate">{salon?.name || 'Nexora SalonOS'}</span>
+              <span className="block text-sm font-extrabold text-slate-900 truncate">{salon?.name || tenantName || 'Nexora SalonOS'}</span>
               <span className={`block text-[11px] ${MUTED_CLASS}`}>
                 {salon?.name ? 'Customer app' : 'Find a salon, book, earn rewards'}
                 {location?.city ? ` · ${location.city}` : ''}
@@ -420,15 +448,15 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ path, navigate, accent
             </span>
           </button>
           <div className="flex items-center gap-2 shrink-0">
-            <Chip tone={customerBackendConnected() ? 'success' : 'warn'} title={customerBackendConnected() ? 'The API answered with live Supabase data' : 'No Supabase credentials in this deployment — the app says so instead of showing sample data'}>
+            {!embedded && <Chip tone={customerBackendConnected() ? 'success' : 'warn'} title={customerBackendConnected() ? 'The API answered with live Supabase data' : 'No Supabase credentials in this deployment — the app says so instead of showing sample data'}>
               {customerBackendConnected() ? 'supabase' : 'not connected'}
-            </Chip>
+            </Chip>}
             {session ? (
-              <button type="button" onClick={() => go('profile')} className="w-9 h-9 rounded-full border border-slate-200 bg-white grid place-items-center" title={session.email || 'Your profile'}>
-                <User className="w-4 h-4 text-slate-600" />
+              <button id="customer-header-profile-btn" type="button" onClick={() => go('profile')} className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full border border-slate-200 bg-white grid place-items-center cursor-pointer hover:bg-slate-50 transition-colors" title={session.email || 'Your profile'} aria-label="Your profile">
+                <User className="w-5 h-5 text-slate-600" />
               </button>
             ) : (
-              <Button variant="secondary" onClick={() => requireAuth(path)}>
+              <Button id="customer-header-signin-btn" variant="secondary" onClick={() => requireAuth(path)}>
                 Sign in
               </Button>
             )}
@@ -437,14 +465,14 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ path, navigate, accent
 
         {tenantSubdomain && route.section === 'home' ? (
           <div className={`${CARD_CLASS} mb-4 p-3.5 flex items-center gap-3`}>
-            <span className="w-9 h-9 rounded-2xl grid place-items-center text-white shrink-0" style={{ backgroundColor: accentHex }}>
-              <Compass className="w-4 h-4" />
+            <span className="w-10 h-10 rounded-2xl grid place-items-center text-white shrink-0" style={{ backgroundColor: accentHex }}>
+              <Compass className="w-5 h-5" />
             </span>
             <p className={`text-xs flex-1 ${MUTED_CLASS}`}>
               You arrived from <span className="font-bold text-slate-900">{tenantName || 'this salon'}</span>'s site. Their page is open below — or browse every
               salon on Nexora.
             </p>
-            <Button variant="secondary" onClick={() => go('salon', tenantSubdomain)}>
+            <Button id="customer-open-tenant-btn" variant="secondary" onClick={() => go('salon', tenantSubdomain)}>
               Open their page
             </Button>
           </div>
@@ -453,7 +481,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ path, navigate, accent
         {body}
       </div>
 
-      <nav className="fixed bottom-0 inset-x-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur" aria-label="Customer app sections">
+      <nav className={`${desktopLayout ? 'customer-desktop-hidden' : ''} ${embedded ? 'sticky' : 'layout-stable-fixed fixed inset-x-0'} bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur`} aria-label="Customer app sections">
         <div className="max-w-3xl mx-auto grid grid-cols-6">
           {NAV.map((item) => {
             const active =
@@ -466,12 +494,17 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({ path, navigate, accent
             return (
               <button
                 key={item.section}
+                id={`customer-bottom-nav-${item.section}`}
                 type="button"
+                aria-label={item.label}
+                aria-current={active ? 'page' : undefined}
                 onClick={() => go(item.section)}
-                className={`py-2.5 flex flex-col items-center gap-0.5 text-[10px] font-bold transition ${active ? 'text-slate-900' : 'text-slate-400 hover:text-slate-600'}`}
+                className={`min-h-[52px] min-w-[44px] py-2 px-1 flex flex-col items-center justify-center gap-0.5 text-[11px] font-bold transition cursor-pointer ${
+                  active ? 'text-slate-900' : 'text-slate-500 hover:text-slate-700'
+                }`}
               >
-                <span style={active ? { color: accentHex } : undefined}>{item.icon}</span>
-                {item.label}
+                <span className="shrink-0" style={active ? { color: accentHex } : undefined}>{item.icon}</span>
+                <span className="leading-tight truncate max-w-full">{item.label}</span>
               </button>
             );
           })}

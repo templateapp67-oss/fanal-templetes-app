@@ -38,9 +38,14 @@ import {
   searchSuggestions,
   toggleFavourite,
 } from '../../lib/customer/api';
+import { useCustomerAvailability } from '../../lib/useCustomerAvailability';
 import { readLocation } from '../../lib/customer/deviceStore';
 import { readSearchHistory } from '../../lib/customer/deviceStore';
 import type { CustomerFavourite, CustomerReview, CustomerSalon, CustomerService, CustomerStaff } from '../../lib/customer/types';
+// The gender vocabulary and its matching rule live in one module shared with the
+// API, so "Women" can never mean one thing in the browser and another on the
+// server.
+import { SERVICE_GENDERS, salonMatchesGender } from '../../lib/serviceGender';
 import {
   Button,
   CARD_CLASS,
@@ -128,12 +133,18 @@ export const HomeScreen: React.FC<DiscoverProps> = ({ userId, accentHex = '#C20E
               className="w-full bg-transparent text-sm font-medium outline-none placeholder:text-slate-400"
             />
             {query ? (
-              <button type="button" onClick={() => { setQuery(''); setSubmitted(''); }} className="text-slate-400 hover:text-slate-600 cursor-pointer">
+              <button
+                id="search-clear-btn"
+                type="button"
+                aria-label="Clear search"
+                onClick={() => { setQuery(''); setSubmitted(''); }}
+                className="w-11 h-11 min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-400 hover:text-slate-600 cursor-pointer -mr-2"
+              >
                 <X className="w-4 h-4" />
               </button>
             ) : null}
           </div>
-          <Button type="submit">Search</Button>
+          <Button id="discover-search-submit-btn" type="submit">Search</Button>
         </form>
 
         {submitted.length < 2 && suggestionsState.data?.length ? (
@@ -160,14 +171,15 @@ export const HomeScreen: React.FC<DiscoverProps> = ({ userId, accentHex = '#C20E
         <DiscoveryFilterBar filters={filters} onChange={setFilters} salons={salonsState.data || []} accentHex={accentHex} />
 
         <div className="mt-4 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-1.5 text-xs">
+          <div className="flex items-center gap-1.5 text-xs overflow-x-auto py-1">
             {(['nearby', 'trending', 'rating', 'price', 'name'] as const).map((value) => (
               <button
                 key={value}
+                id={`sort-btn-${value}`}
                 type="button"
                 onClick={() => setSort(value)}
-                className={`px-2.5 py-1.5 rounded-lg font-bold cursor-pointer capitalize ${
-                  sort === value ? 'text-white' : 'text-slate-500 hover:bg-slate-100'
+                className={`px-3 py-2 min-h-[44px] inline-flex items-center justify-center rounded-xl font-bold cursor-pointer capitalize transition-colors shrink-0 ${
+                  sort === value ? 'text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100'
                 }`}
                 style={sort === value ? { backgroundColor: accentHex } : undefined}
               >
@@ -175,7 +187,12 @@ export const HomeScreen: React.FC<DiscoverProps> = ({ userId, accentHex = '#C20E
               </button>
             ))}
           </div>
-          <button type="button" onClick={() => salonsState.reload()} className="text-xs font-bold text-slate-500 hover:text-slate-900 cursor-pointer">
+          <button
+            id="discover-salons-refresh-btn"
+            type="button"
+            onClick={() => salonsState.reload()}
+            className="text-xs font-bold text-slate-500 hover:text-slate-900 min-h-[44px] min-w-[44px] px-2.5 inline-flex items-center justify-center rounded-lg cursor-pointer shrink-0"
+          >
             Refresh
           </button>
         </div>
@@ -237,7 +254,12 @@ export const HomeScreen: React.FC<DiscoverProps> = ({ userId, accentHex = '#C20E
 
       {salonsState.mode === 'mock' ? <ConnectionNotice mode="mock" notice={salonsState.notice} /> : null}
       {!userId ? (
-        <button type="button" onClick={onRequireAuth} className={`${CARD_CLASS} w-full px-4 py-3 text-left flex items-center justify-between gap-3 hover:border-slate-300 cursor-pointer`}>
+        <button
+          id="discover-signin-banner-btn"
+          type="button"
+          onClick={onRequireAuth}
+          className={`${CARD_CLASS} w-full px-4 py-3 min-h-[52px] text-left flex items-center justify-between gap-3 hover:border-slate-300 cursor-pointer`}
+        >
           <span className="text-sm">
             <span className="font-bold text-slate-900">Sign in to save favourites</span>
             <span className={`block ${MUTED_CLASS}`}>Your bookings, wallet and notifications follow your account.</span>
@@ -250,6 +272,8 @@ export const HomeScreen: React.FC<DiscoverProps> = ({ userId, accentHex = '#C20E
 };
 
 export interface DiscoveryFilters {
+  gender?: string;
+  maxDistance?: string;
   category: string;
   maxPrice: string;
   minRating: number;
@@ -257,7 +281,32 @@ export interface DiscoveryFilters {
   offersOnly: boolean;
 }
 
-export const EMPTY_DISCOVERY_FILTERS: DiscoveryFilters = { category: '', maxPrice: '', minRating: 0, openNow: false, offersOnly: false };
+/**
+ * Every filter the panel renders has a key here. `gender` and `maxDistance`
+ * used to be optional-and-absent, so "clear" reset the panel's counter while
+ * leaving the two selects visually stuck on their last value.
+ */
+export const EMPTY_DISCOVERY_FILTERS: DiscoveryFilters = {
+  gender: '',
+  maxDistance: '',
+  category: '',
+  maxPrice: '',
+  minRating: 0,
+  openNow: false,
+  offersOnly: false,
+};
+
+/**
+ * "Within N km" only means something for a salon whose distance is known. A
+ * salon with no coordinates is excluded once the customer picks a radius — that
+ * is the choice the panel states in plain words next to the select — while an
+ * unset radius keeps every salon in the list.
+ */
+function withinDistance(distanceKm: number | null | undefined, maxDistance: string | undefined): boolean {
+  const limit = Number(maxDistance);
+  if (!maxDistance || !Number.isFinite(limit) || limit <= 0) return true;
+  return typeof distanceKm === 'number' && Number.isFinite(distanceKm) && distanceKm <= limit;
+}
 
 function useSalonSearch(input: {
   query: string;
@@ -290,6 +339,9 @@ function useSalonSearch(input: {
         minRating: input.filters.minRating > 0 ? input.filters.minRating : undefined,
         openNow: input.filters.openNow || undefined,
         offersOnly: input.filters.offersOnly || undefined,
+        // Server-side: the filter has to narrow the whole catalogue, not just
+        // the 60 rows this screen asked for.
+        gender: input.filters.gender || undefined,
         latitude: input.location?.latitude ?? undefined,
         longitude: input.location?.longitude ?? undefined,
         // Rails are derived from this one response, so ask for a fuller page than
@@ -298,7 +350,16 @@ function useSalonSearch(input: {
       });
       if (cancelled) return;
       if (result.ok) {
-        setState({ data: (result.data as CustomerSalon[]) || [], loading: false, failed: false, error: '', notice: (result as any).notice || '', mode: result.mode });
+        const salons = ((result.data as CustomerSalon[]) || []).filter((salon) =>
+          // The gender pass is the same helper the API uses, so re-applying it
+          // here is a no-op on a current backend and still correct on one that
+          // predates the `gender` query param. The old inline version defaulted
+          // an untagged salon to ['All genders'], which emptied the list the
+          // moment a customer picked "Women".
+          salonMatchesGender(salon.serviceGenders, input.filters.gender) &&
+          withinDistance(salon.distanceKm, input.filters.maxDistance)
+        );
+        setState({ data: salons, loading: false, failed: false, error: '', notice: (result as any).notice || '', mode: result.mode });
       } else {
         setState({ data: null, loading: false, failed: true, error: result.error, notice: '', mode: 'live' });
       }
@@ -350,16 +411,17 @@ const DiscoveryFilterBar: React.FC<{
     return [...seen.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
   }, [salons]);
   const activeCount =
-    (filters.category ? 1 : 0) + (filters.maxPrice ? 1 : 0) + (filters.minRating ? 1 : 0) + (filters.openNow ? 1 : 0) + (filters.offersOnly ? 1 : 0);
+    (filters.gender ? 1 : 0) + (filters.maxDistance ? 1 : 0) + (filters.category ? 1 : 0) + (filters.maxPrice ? 1 : 0) + (filters.minRating ? 1 : 0) + (filters.openNow ? 1 : 0) + (filters.offersOnly ? 1 : 0);
 
   return (
     <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50/60 p-3 space-y-2.5">
       <div className="flex flex-wrap items-center gap-2">
         <button
+          id="discover-filter-open-now-btn"
           type="button"
           onClick={() => onChange({ ...filters, openNow: !filters.openNow })}
-          className={`px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer border ${
-            filters.openNow ? 'text-white border-transparent' : 'text-slate-600 border-slate-200 bg-white hover:border-slate-300'
+          className={`px-3 py-2 min-h-[44px] inline-flex items-center justify-center rounded-xl text-xs font-bold cursor-pointer border transition-colors ${
+            filters.openNow ? 'text-white border-transparent shadow-sm' : 'text-slate-600 border-slate-200 bg-white hover:border-slate-300'
           }`}
           style={filters.openNow ? { backgroundColor: accentHex } : undefined}
           title="Salons whose published working hours cover this moment"
@@ -367,10 +429,11 @@ const DiscoveryFilterBar: React.FC<{
           Open now
         </button>
         <button
+          id="discover-filter-offers-btn"
           type="button"
           onClick={() => onChange({ ...filters, offersOnly: !filters.offersOnly })}
-          className={`px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer border ${
-            filters.offersOnly ? 'text-white border-transparent' : 'text-slate-600 border-slate-200 bg-white hover:border-slate-300'
+          className={`px-3 py-2 min-h-[44px] inline-flex items-center justify-center rounded-xl text-xs font-bold cursor-pointer border transition-colors ${
+            filters.offersOnly ? 'text-white border-transparent shadow-sm' : 'text-slate-600 border-slate-200 bg-white hover:border-slate-300'
           }`}
           style={filters.offersOnly ? { backgroundColor: accentHex } : undefined}
           title="Salons with at least one active row in loyalty_rewards"
@@ -381,10 +444,11 @@ const DiscoveryFilterBar: React.FC<{
           {[0, 4, 4.5].map((value) => (
             <button
               key={value}
+              id={`discover-filter-rating-${value}`}
               type="button"
               onClick={() => onChange({ ...filters, minRating: value })}
-              className={`px-2 py-1.5 rounded-lg text-xs font-bold cursor-pointer border ${
-                filters.minRating === value ? 'text-white border-transparent' : 'text-slate-600 border-slate-200 bg-white hover:border-slate-300'
+              className={`px-3 py-2 min-h-[44px] inline-flex items-center justify-center rounded-xl text-xs font-bold cursor-pointer border transition-colors ${
+                filters.minRating === value ? 'text-white border-transparent shadow-sm' : 'text-slate-600 border-slate-200 bg-white hover:border-slate-300'
               }`}
               style={filters.minRating === value ? { backgroundColor: accentHex } : undefined}
               title={value ? `Average of stored ratings at or above ${value}` : 'Any rating, including salons with no reviews yet'}
@@ -396,16 +460,25 @@ const DiscoveryFilterBar: React.FC<{
         <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600">
           under
           <input
+            id="discover-filter-max-price-input"
             value={filters.maxPrice}
             onChange={(event) => onChange({ ...filters, maxPrice: event.target.value.replace(/[^\d]/g, '').slice(0, 6) })}
             inputMode="numeric"
             placeholder="600"
-            className="w-20 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-sm font-semibold outline-none focus:ring-2 focus:ring-slate-300"
+            className="w-20 px-2.5 py-2 min-h-[44px] rounded-xl border border-slate-200 bg-white text-sm font-semibold outline-none focus:ring-2 focus:ring-slate-300"
             title="The salon's cheapest published service price must be at or below this"
           />
         </label>
+        <label className="flex items-center gap-2 text-xs font-bold text-slate-600">Gender / service type<select aria-label="Gender / service type" value={filters.gender || ''} onChange={e=>onChange({...filters,gender:e.target.value})} className="min-h-11 max-w-36 rounded-xl border border-slate-200 bg-white px-2 text-xs" title="Matches salons that publish this gender on any service, plus salons that publish no gender tags at all"><option value="">Any</option>{SERVICE_GENDERS.map(g=><option key={g} value={g}>{g}</option>)}</select></label>
+        <label className="flex items-center gap-2 text-xs font-bold text-slate-600">Within<select aria-label="Maximum distance" value={filters.maxDistance || ''} onChange={e=>onChange({...filters,maxDistance:e.target.value})} className="min-h-11 rounded-xl border border-slate-200 bg-white px-2 text-xs"><option value="">Any distance</option>{[2,5,10,25].map(d=><option value={d} key={d}>{d} km</option>)}</select></label>
+        {filters.maxDistance && <p className="text-xs text-slate-500">Choose your location to see salons with a known distance.</p>}
         {activeCount ? (
-          <button type="button" onClick={() => onChange(EMPTY_DISCOVERY_FILTERS)} className="text-xs font-bold text-slate-500 hover:text-slate-900 cursor-pointer">
+          <button
+            id="discover-filter-clear-btn"
+            type="button"
+            onClick={() => onChange(EMPTY_DISCOVERY_FILTERS)}
+            className="text-xs font-bold text-slate-500 hover:text-slate-900 cursor-pointer min-h-[44px] min-w-[44px] px-2.5 inline-flex items-center justify-center rounded-lg"
+          >
             clear ({activeCount})
           </button>
         ) : null}
@@ -415,14 +488,15 @@ const DiscoveryFilterBar: React.FC<{
           {categories.map(([entry, count]) => (
             <button
               key={entry}
+              id={`discover-filter-category-${entry.toLowerCase().replace(/[^a-z0-9]/g, '-')}`}
               type="button"
               onClick={() => onChange({ ...filters, category: filters.category === entry ? '' : entry })}
-              className={`px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer border ${
-                filters.category === entry ? 'text-white border-transparent' : 'text-slate-600 border-slate-200 bg-white hover:border-slate-300'
+              className={`px-3 py-2 min-h-[44px] inline-flex items-center justify-center rounded-full text-xs font-bold cursor-pointer border transition-colors ${
+                filters.category === entry ? 'text-white border-transparent shadow-sm' : 'text-slate-600 border-slate-200 bg-white hover:border-slate-300'
               }`}
               style={filters.category === entry ? { backgroundColor: accentHex } : undefined}
             >
-              {entry} <span className="opacity-70">{count}</span>
+              {entry} <span className="opacity-70 ml-1">({count})</span>
             </button>
           ))}
         </div>
@@ -517,39 +591,43 @@ const DiscoveryRails: React.FC<{
  * salons/services this customer has actually booked — the tip says which half is
  * which, because "saved" and "booked before" are different claims.
  */
-const SaveButton: React.FC<{ saved: boolean; label: string; onSave: () => void; disabled?: boolean }> = ({
+const SaveButton: React.FC<{ saved: boolean; label: string; onSave: () => void; disabled?: boolean; id?: string }> = ({
   saved,
   label,
   onSave,
   disabled,
+  id,
 }) => (
   <button
+    id={id}
     type="button"
     onClick={onSave}
     disabled={disabled}
     aria-pressed={saved}
+    aria-label={saved ? `Saved${label ? `: ${label}` : ''}` : `Save${label ? ` ${label}` : ''} to your favourites`}
     title={saved ? `Saved${label ? `: ${label}` : ''}` : `Save${label ? ` ${label}` : ''} to your favourites`}
-    className={`p-1.5 rounded-full border cursor-pointer transition-colors ${
-      saved ? 'border-transparent text-white' : 'border-slate-200 text-slate-400 hover:text-slate-700 hover:border-slate-300'
+    className={`w-11 h-11 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full border cursor-pointer transition-colors ${
+      saved ? 'border-transparent text-white' : 'border-slate-200 bg-white text-slate-400 hover:text-slate-700 hover:border-slate-300'
     }`}
     style={saved ? { backgroundColor: '#0f172a' } : undefined}
   >
-    <Heart className={`w-3.5 h-3.5 ${saved ? 'fill-current' : ''}`} />
+    <Heart className={`w-4 h-4 ${saved ? 'fill-current' : ''}`} />
   </button>
 );
 
-const SalonCard: React.FC<{ salon: CustomerSalon; accentHex: string; onOpen: () => void; onBook: () => void }> = ({ salon, accentHex, onOpen, onBook }) => (
+export const SalonCard: React.FC<{ salon: CustomerSalon; accentHex: string; onOpen: () => void; onBook: () => void }> = ({ salon, accentHex, onOpen, onBook }) => (
     <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className={`${CARD_CLASS} overflow-hidden flex flex-col`}>
       <button type="button" onClick={onOpen} className="text-left cursor-pointer">
         <div className="h-28 w-full bg-slate-100 relative">
-          {salon.coverImageUrl ? <img src={salon.coverImageUrl} alt="" className="w-full h-full object-cover" /> : null}
+          <SalonCover src={salon.coverImageUrl} name={salon.name} />
           {salon.openNow === true ? (
             <span className="absolute top-2 left-2 px-2 py-1 rounded-full bg-emerald-600 text-white text-[10px] font-bold uppercase tracking-wide">open now</span>
           ) : salon.openNow === false ? (
             <span className="absolute top-2 left-2 px-2 py-1 rounded-full bg-slate-800/80 text-white text-[10px] font-bold uppercase tracking-wide">closed</span>
-          ) : null}
+          ) : <span className="absolute top-2 left-2 px-2 py-1 rounded-full bg-slate-800/80 text-white text-[10px]">Hours unavailable</span>}
         </div>
         <div className="p-4">
+          <SalonBadges salon={salon} />
           <div className="flex items-start gap-3">
             {salon.logoUrl ? <Avatar src={salon.logoUrl} name={salon.name} size={40} /> : null}
             <div className="min-w-0 flex-1">
@@ -567,9 +645,9 @@ const SalonCard: React.FC<{ salon: CustomerSalon; accentHex: string; onOpen: () 
               <span className="text-slate-400 font-semibold">No reviews yet</span>
             )}
             <span className="inline-flex items-center gap-1">
-              <MapPin className="w-3.5 h-3.5" /> {[salon.address, salon.city].filter(Boolean).join(', ') || 'Address not set'}
+              <MapPin className="w-3.5 h-3.5" /> {[salon.area || salon.address, salon.city].filter(Boolean).join(', ') || 'Area not set'}
             </span>
-            {salon.distanceKm !== null ? <span className="font-semibold">{salon.distanceKm} km</span> : null}
+            <span className="font-semibold">{salon.distanceKm !== null ? `${salon.distanceKm} km away` : 'Enable location for distance'}</span>
             <span className="inline-flex items-center gap-1">
               <Sparkles className="w-3.5 h-3.5" /> {salon.serviceCount} services
             </span>
@@ -600,21 +678,113 @@ const SalonCard: React.FC<{ salon: CustomerSalon; accentHex: string; onOpen: () 
           ) : null}
         </div>
       </button>
+      <div className="px-4 pb-3"><TodaySalonSlots salon={salon} onBook={onBook} /></div>
       <div className="mt-auto px-4 pb-4 flex items-center gap-2">
         <Button onClick={onBook} accentHex={accentHex} className="flex-1">
-          <Calendar className="w-4 h-4" /> Book
+          <Calendar className="w-4 h-4" /> Book Now
         </Button>
         <Button onClick={onOpen} variant="secondary">
-          View
+          View Profile
         </Button>
       </div>
     </motion.div>
 );
 
+function SalonCover({ src, name }: { src: string; name: string }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [src]);
+  return <img src={!src || failed ? '/gallery-placeholder.svg' : src} alt={`${name} cover`} loading="lazy" className="h-full w-full object-cover" onError={() => setFailed(true)} />;
+}
+function SalonBadges({ salon }: { salon: CustomerSalon }) {
+  return <div className="mb-3 flex flex-wrap gap-2 text-xs font-bold" aria-label="Salon status">
+    <Chip tone={salon.verified ? 'success' : 'neutral'}>{salon.verified ? 'Verified' : 'Not verified'}</Chip>
+    {salon.rating.count >= 5 && salon.rating.average >= 4.5 && <Chip tone="accent">Top Rated</Chip>}
+    {salon.recentBookings >= 10 && <Chip tone="warn" title="10 or more bookings in the last 30 days">Trending</Chip>}
+  </div>;
+}
+function TodaySalonSlots({ salon, onBook }: { salon: CustomerSalon; onBook: () => void }) {
+  const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  const availability = useCustomerAvailability(Boolean(salon.bookingServiceId), salon.subdomain, salon.bookingServiceId || '', 'any', date);
+  const slots = [...new Set(availability.slots.filter(s => new Date(s.start).getTime() > Date.now()).map(s => s.time))];
+  return <div className="text-xs" aria-label="Today's available slots"><p className="font-bold text-slate-800">Today's available slots</p>
+    {!salon.bookingServiceId ? <p className="mt-1 text-slate-500">Select a service to check live availability.</p> : availability.loading ? <p role="status">Checking availability…</p> : availability.error ? <div><p role="alert" className="mt-1 text-slate-600">Availability could not be loaded.</p><button type="button" onClick={availability.refetchSlots} className="min-h-11 font-bold underline">Retry availability</button></div> : <><p className="mt-1 text-slate-500">{slots.length ? `${slots.length} slots for the first menu service. Confirm your services when booking.` : 'No available slots today for the first menu service.'}</p><div className="mt-2 flex flex-wrap gap-2">{slots.slice(0,4).map(time => <button key={time} type="button" onClick={onBook} className="min-h-11 rounded-lg border border-slate-200 px-3 font-bold">{time}</button>)}</div></>}
+  </div>;
+}
+
+/**
+ * Packages, resolved server-side against the salon's LIVE service menu
+ * (`server/catalogPackages.ts`): `serviceIds` are real rows a booking can be
+ * created from and `price` is their sum, so "Book package" can never quote a
+ * price the checkout will not honour.
+ *
+ * `packageNotes` explains anything the owner saved that could not be shown —
+ * a package pointing at a renamed or deactivated service used to vanish without
+ * a trace, which reads exactly like "this salon has no packages".
+ */
+function SalonPackages({
+  salon,
+  accentHex,
+  onBook,
+  detailed,
+}: {
+  salon: CustomerSalon;
+  accentHex: string;
+  onBook: (serviceIds?: string[]) => void;
+  detailed?: boolean;
+}) {
+  const packages = salon.packages || [];
+  const notes = salon.packageNotes || [];
+  return (
+    <section className={`${CARD_CLASS} p-5`} aria-label="Salon packages">
+      <SectionTitle
+        title="Packages"
+        subtitle={detailed ? 'Bundles the salon published, priced from its live service menu' : undefined}
+      />
+      {packages.length ? (
+        <ul className="divide-y divide-slate-100">
+          {packages.map((pkg) => (
+            <li key={pkg.id} className="py-3 flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-slate-900">{pkg.name}</p>
+                <p className="text-sm font-extrabold text-slate-900">{money(pkg.price, salon.currency)}</p>
+                {pkg.items?.length ? (
+                  <p className={`text-xs ${MUTED_CLASS} mt-0.5`}>
+                    {pkg.items.map((item) => item.name).join(' + ')}
+                    {typeof pkg.durationMinutes === 'number' && pkg.durationMinutes > 0 ? ` · ${pkg.durationMinutes} min` : ''}
+                  </p>
+                ) : null}
+                {pkg.description ? <p className={`text-xs ${MUTED_CLASS} mt-0.5 line-clamp-2`}>{pkg.description}</p> : null}
+              </div>
+              <Button onClick={() => onBook(pkg.serviceIds)} accentHex={accentHex} className="shrink-0">
+                <Calendar className="w-4 h-4" /> Book package
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className={MUTED_CLASS}>
+          {notes.length
+            ? 'This salon saved packages, but none of them can be booked right now — the reasons are listed below.'
+            : 'No packages published by this salon yet.'}
+        </p>
+      )}
+      {notes.length ? (
+        <ul className="mt-3 space-y-1" aria-label="Why a package is not shown">
+          {notes.map((note) => (
+            <li key={note} className="text-[11px] text-amber-700 bg-amber-50 border border-amber-100 rounded-lg px-2.5 py-1.5">
+              {note}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Salon profile (with services / staff / reviews tabs)
 // ---------------------------------------------------------------------------
-export type SalonTab = 'overview' | 'services' | 'staff' | 'reviews';
+export type SalonTab = 'overview' | 'services' | 'packages' | 'staff' | 'reviews';
 
 export const SalonScreen: React.FC<{
   salonId: string;
@@ -627,7 +797,7 @@ export const SalonScreen: React.FC<{
   onBook: (serviceIds?: string[]) => void;
   onRequireAuth?: () => void;
 }> = ({ salonId, tab = 'overview', accentHex = '#C20E5A', userId, refreshToken = 0, onBack, onTab, onBook, onRequireAuth }) => {
-  const salonState = useCustomerLoad(() => getSalon(salonId), [salonId, refreshToken]);
+  const salonState = useCustomerLoad(() => getSalon(salonId, readLocation(userId)), [salonId, userId, refreshToken]);
   const salon = salonState.data as CustomerSalon | null;
 
   const servicesState = useCustomerLoad(() => listSalonServices(salonId), [salonId, refreshToken]);
@@ -698,19 +868,24 @@ export const SalonScreen: React.FC<{
     );
   }
 
-  const services = (servicesState.data as CustomerService[] | null) || [];
-  const staff = (staffState.data as CustomerStaff[] | null) || [];
-  const reviews = (reviewsState.data as CustomerReview[] | null) || [];
+  const services = salon.publishedServices ?? (servicesState.data as CustomerService[] | null) ?? [];
+  const staff = salon.publishedStaff ?? (staffState.data as CustomerStaff[] | null) ?? [];
+  const reviews = salon.publishedReviews ?? (reviewsState.data as CustomerReview[] | null) ?? [];
 
   return (
     <div className="space-y-4">
-      <button type="button" onClick={onBack} className="inline-flex items-center gap-1.5 text-sm font-bold text-slate-500 hover:text-slate-900 cursor-pointer">
+      <button
+        id="salon-back-btn"
+        type="button"
+        onClick={onBack}
+        className="inline-flex items-center gap-2 text-sm font-bold text-slate-600 hover:text-slate-900 cursor-pointer min-h-[44px] px-3 -ml-3 rounded-xl transition-colors"
+      >
         <ArrowLeft className="w-4 h-4" /> All salons
       </button>
 
       <div className={`${CARD_CLASS} overflow-hidden`}>
         <div className="h-36 w-full bg-slate-100 relative">
-          {salon.coverImageUrl ? <img src={salon.coverImageUrl} alt="" className="w-full h-full object-cover" /> : null}
+          <SalonCover src={salon.coverImageUrl} name={salon.name} />
           <div className="absolute inset-0 bg-gradient-to-t from-black/55 to-transparent" />
           <div className="absolute bottom-3 left-4 right-4 flex items-end justify-between gap-3">
             <div className="min-w-0">
@@ -718,16 +893,19 @@ export const SalonScreen: React.FC<{
               <p className="text-xs text-white/85 truncate">{salon.tagline || [salon.city, salon.businessType].filter(Boolean).join(' · ')}</p>
             </div>
             <button
+              id="salon-favorite-toggle-btn"
               type="button"
               onClick={toggleSave}
               title={userId ? 'Save or unsave this salon' : 'Sign in to save salons'}
-              className="w-9 h-9 rounded-xl bg-white/95 flex items-center justify-center shrink-0 cursor-pointer hover:bg-white"
+              aria-label={isFavourite ? 'Remove salon from favourites' : 'Save salon to favourites'}
+              className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-xl bg-white/95 flex items-center justify-center shrink-0 cursor-pointer hover:bg-white shadow-sm transition-colors"
             >
-              <Heart className={`w-4 h-4 ${isFavourite ? 'fill-rose-600 text-rose-600' : 'text-slate-600'}`} />
+              <Heart className={`w-5 h-5 ${isFavourite ? 'fill-rose-600 text-rose-600' : 'text-slate-600'}`} />
             </button>
           </div>
         </div>
 
+        <div className="px-4 pt-4"><SalonBadges salon={salon} /></div>
         <div className="p-4 grid grid-cols-2 sm:grid-cols-4 gap-3">
           <StatTile
             label="Rating"
@@ -744,22 +922,27 @@ export const SalonScreen: React.FC<{
           <Chip tone="neutral">
             <MapPin className="w-3 h-3" /> {salon.address || 'Address not set'}{salon.city ? `, ${salon.city}` : ''}
           </Chip>
-          {salon.distanceKm !== null ? <Chip tone="accent">{salon.distanceKm} km away</Chip> : null}
+          <Chip tone="accent">{salon.distanceKm !== null ? `${salon.distanceKm} km away` : 'Enable location to see distance'}</Chip>
+          <Chip>{salon.openNow === true ? 'Open Now' : salon.openNow === false ? 'Closed' : 'Opening status unavailable'}</Chip>
           {salon.phone ? <Chip tone="neutral"><Clock className="w-3 h-3" /> {salon.phone}</Chip> : null}
           {salon.workingHours.monFri ? <Chip tone="neutral">Mon–Fri {salon.workingHours.monFri}</Chip> : null}
+          {salon.workingHours.saturday ? <Chip tone="neutral">Sat {salon.workingHours.saturday}</Chip> : null}
           {salon.workingHours.sunday ? <Chip tone="neutral">Sun {salon.workingHours.sunday}</Chip> : null}
           <SourceChip source="supabase" mode={salonState.mode} loading={salonState.loading} title={mappingNote('salons')} />
         </div>
       </div>
 
-      <div className="flex items-center gap-1 p-1 rounded-2xl bg-slate-100 w-fit">
-        {(['overview', 'services', 'staff', 'reviews'] as SalonTab[]).map((value) => (
+      <div className="flex items-center gap-1.5 p-1 rounded-2xl bg-slate-100 w-fit overflow-x-auto" role="tablist">
+        {(['overview', 'services', 'packages', 'staff', 'reviews'] as SalonTab[]).map((value) => (
           <button
             key={value}
+            id={`salon-tab-${value}`}
             type="button"
+            role="tab"
+            aria-selected={tab === value}
             onClick={() => onTab(value)}
-            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold capitalize cursor-pointer transition-colors ${
-              tab === value ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'
+            className={`px-4 py-2.5 min-h-[44px] inline-flex items-center justify-center rounded-xl text-xs font-bold capitalize cursor-pointer transition-colors ${
+              tab === value ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             {value === 'reviews' && salon.rating.count ? `reviews (${salon.rating.count})` : value}
@@ -767,6 +950,7 @@ export const SalonScreen: React.FC<{
         ))}
       </div>
 
+      {tab === 'overview' ? <section className={`${CARD_CLASS} p-5`}><SectionTitle title="Opening hours" /><InfoRow label="Monday–Friday" value={salon.workingHours.monFri || 'Not published'} /><InfoRow label="Saturday" value={salon.workingHours.saturday || 'Not published'} /><InfoRow label="Sunday" value={salon.workingHours.sunday || 'Not published'} /></section> : null}
       {tab === 'overview' ? (
         <div className={`${CARD_CLASS} p-5 space-y-4`}>
           <SectionTitle title={`About ${salon.name}`} subtitle="Written by the salon owner" action={<Button onClick={() => onBook()} accentHex={accentHex}><Calendar className="w-4 h-4" /> Book a slot</Button>} />
@@ -780,6 +964,7 @@ export const SalonScreen: React.FC<{
         </div>
       ) : null}
 
+      {tab === 'overview' && !salon.gallery.length ? <section className={`${CARD_CLASS} p-5`}><SectionTitle title="Gallery" /><p className={MUTED_CLASS}>No gallery photos published yet.</p></section> : null}
       {tab === 'overview' && salon.gallery.length ? (
         <div className={`${CARD_CLASS} p-4`}>
           <div className="flex items-baseline justify-between gap-3">
@@ -814,10 +999,10 @@ export const SalonScreen: React.FC<{
         </div>
       ) : null}
 
-      {tab === 'services' ? (
+      {tab === 'services' || tab === 'overview' ? (
         <ServiceList
           services={services}
-          state={servicesState}
+          state={salon.publishedServices ? { ...servicesState, loading: false, failed: false } : servicesState}
           accentHex={accentHex}
           onBook={(ids) => onBook(ids)}
           salonName={salon.name}
@@ -828,10 +1013,14 @@ export const SalonScreen: React.FC<{
       ) : null}
 
       {tab === 'staff' ? (
-        <StaffList staff={staff} state={staffState} salonName={salon.name} savedIds={savedStaffIds} onToggleSave={toggleStaffSave} />
+        <StaffList staff={staff} state={salon.publishedStaff ? { ...staffState, loading: false, failed: false } : staffState} salonName={salon.name} savedIds={savedStaffIds} onToggleSave={toggleStaffSave} />
       ) : null}
 
-      {tab === 'reviews' ? <ReviewList reviews={reviews} state={reviewsState} rating={salon.rating} /> : null}
+      {tab === 'overview' || tab === 'reviews' ? <ReviewList reviews={reviews} state={salon.publishedReviews ? { ...reviewsState, loading: false, failed: false } : reviewsState} rating={salon.rating} /> : null}
+      {(tab === 'overview' || tab === 'packages') && (
+        <SalonPackages salon={salon} accentHex={accentHex} onBook={onBook} detailed={tab === 'packages'} />
+      )}
+      <section className={`${CARD_CLASS} p-4`} aria-label="Today's availability"><TodaySalonSlots salon={salon} onBook={() => onBook()} /><Button onClick={() => onBook()} accentHex={accentHex} className="mt-3 w-full">Book Now</Button></section>
     </div>
   );
 };
@@ -886,19 +1075,33 @@ export const ServiceList: React.FC<{
                 <div key={service.id} className={`flex items-start gap-3 rounded-2xl border p-3 ${isSelected ? 'border-transparent' : 'border-slate-100'}`} style={isSelected ? { backgroundColor: '#fff1f5' } : undefined}>
                   {onToggle ? (
                     <button
+                      id={`service-toggle-${service.id}`}
                       type="button"
                       onClick={() => onToggle(service.id)}
                       aria-pressed={isSelected}
-                      className={`mt-0.5 w-5 h-5 rounded-md border flex items-center justify-center shrink-0 cursor-pointer ${isSelected ? 'text-white' : 'bg-white'}`}
-                      style={isSelected ? { backgroundColor: accentHex, borderColor: accentHex } : undefined}
+                      aria-label={`${isSelected ? 'Deselect' : 'Select'} ${service.name}`}
+                      className="w-11 h-11 min-w-[44px] min-h-[44px] -m-2.5 flex items-center justify-center shrink-0 cursor-pointer rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-300"
                     >
-                      {isSelected ? <CheckGlyph /> : null}
+                      <span
+                        className={`w-5 h-5 rounded-md border flex items-center justify-center transition-colors ${isSelected ? 'text-white' : 'bg-white border-slate-300'}`}
+                        style={isSelected ? { backgroundColor: accentHex, borderColor: accentHex } : undefined}
+                      >
+                        {isSelected ? <CheckGlyph /> : null}
+                      </span>
                     </button>
                   ) : null}
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 flex-wrap">
                       <p className="text-sm font-bold text-slate-900">{service.name}</p>
-                      {service.popular ? <Chip tone="accent">popular</Chip> : null}
+                      {service.popular ? (
+                        <span
+                          className="text-[10px] font-mono font-extrabold px-2 py-0.5 rounded-full text-white shrink-0 tracking-wider uppercase inline-flex items-center gap-1 shadow-2xs"
+                          style={{ backgroundColor: accentHex }}
+                        >
+                          <Sparkles className="w-2.5 h-2.5 shrink-0" />
+                          <span>Popular</span>
+                        </span>
+                      ) : null}
                       {service.discountLabel ? (
                         <Chip tone="success" title="A discount this salon published in loyalty_rewards for this category">
                           {service.discountLabel}
@@ -908,7 +1111,7 @@ export const ServiceList: React.FC<{
                     {service.description ? <p className={`text-xs mt-1 ${MUTED_CLASS}`}>{service.description}</p> : null}
                     <div className="flex items-center gap-3 mt-2 text-xs">
                       <span className="font-extrabold text-slate-900">{money(service.price, currency)}</span>
-                      {service.showDuration ? (
+                      {service.showDuration !== false ? (
                         <span className={`inline-flex items-center gap-1 ${MUTED_CLASS}`}>
                           <Clock className="w-3.5 h-3.5" /> {service.durationMinutes} min
                         </span>
@@ -916,7 +1119,13 @@ export const ServiceList: React.FC<{
                     </div>
                   </div>
                   {compact ? null : (
-                    <button type="button" onClick={() => onBook([service.id])} className="shrink-0 text-xs font-bold cursor-pointer hover:underline" style={{ color: accentHex }}>
+                    <button
+                      id={`service-book-${service.id}`}
+                      type="button"
+                      onClick={() => onBook([service.id])}
+                      className="shrink-0 text-xs font-bold cursor-pointer hover:underline min-h-[44px] min-w-[44px] px-2.5 flex items-center justify-center rounded-xl"
+                      style={{ color: accentHex }}
+                    >
                       Book
                     </button>
                   )}

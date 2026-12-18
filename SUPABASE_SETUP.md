@@ -1,10 +1,8 @@
 # Supabase backend setup
 
-## Existing production database
+## Supabase project configuration
 
-The app at https://fanal-templetes-app.vercel.app uses project **qwaehqsmodekbgvnaavz**. Its schema is normalized: `profiles` holds account identity; `salons`, `organization_members`, `services`, `staff`, `booking_items` and `notifications` hold salon data. A salon's `owner_id` can be null; use verified organization membership.
-
-Do not apply the legacy bootstrap below or blindly run every historical migration against this existing project. Historical scripts target different schema generations.
+The intended new project is `zilwgiuiygqqardzutxi` (`https://zilwgiuiygqqardzutxi.supabase.co`). Confirm the Vercel Production environment points to this URL and redeploy after changing environment variables. Environment variable changes do not migrate the database schema. This repository contains migrations from multiple schema generations; review the target database and migration history before applying any of them. Do not apply the legacy bootstrap below or blindly run every historical migration against the new project.
 
 Apply `supabase/migrations/20260909142000_normalized_owner_workspace.sql` in SQL Editor as a database administrator. The user reported successful execution on 2026-09-09; live schema introspection subsequently confirmed `nexora_save_owner_workspace` exists. This is not a signed-in save/refresh verification.
 
@@ -67,7 +65,13 @@ supabase db push
 ### Option B — SQL Editor (no CLI)
 
 Open your Supabase dashboard → **SQL Editor**, paste the contents of
-`supabase/migrations/00001_init.sql` and run it.
+`supabase/migrations/00001_init.sql` and run it, then paste
+`supabase/migrations/20260907_owner_save_grants.sql` and
+`supabase/migrations/20261010_salon_profile_rls_and_grants.sql` (the
+owner-scoped RLS policies and the table/column GRANTs the Website Editor save
+needs — both idempotent and safe to re-run). The remaining files in
+`supabase/migrations/` are for the Growth Partner / onboarding / booking
+surfaces and can be applied the same way.
 
 This creates the tables: `profiles`, `services`, `stylists`, `bookings`,
 `appointments`, `clients`, `in_app_notifications`, `loyalty_config`,
@@ -221,15 +225,102 @@ remaining symptoms as follows:
 
 | Console / toast symptom | Root cause | Permanent fix |
 |---|---|---|
-| `permission denied for table …` (401/`42501`), "new row violates row-level security policy" (403) | The `authenticated` role has no GRANTs on the tables, or RLS policies are missing/broken | Apply **all** migrations: `00001_init.sql` + `20260907_owner_save_grants.sql` — or just run **`supabase/rls-restore-production.sql`** (idempotent repair: re-enables RLS, recreates the owner-scoped policies, re-grants). Then sign out/in. |
-| `JWT expired` / `invalid JWT` / 401/403 | Stale or revoked session (tab left open too long, password changed elsewhere) | Sign in again. The app now pre-flights the session before every cloud save and self-recovers (degrades to a local draft meanwhile). |
+| `permission denied for table …` (401/`42501`), "new row violates row-level security policy" (403) | The `authenticated` role has no GRANTs on the tables, or RLS policies are missing/broken — including `profiles` / `owner_editor_state`, which the CURRENT editor transaction writes through `sync_owner_contact()` | Apply **all** migrations — in particular `20261010_salon_profile_rls_and_grants.sql` (salon-profile + editor-state policies/grants, idempotent, guarded per column) and `20260907_owner_save_grants.sql` — or just run **`supabase/rls-restore-production.sql`** (idempotent repair: re-enables RLS, recreates the owner-scoped policies, re-grants). Then sign out/in. |
+| `JWT expired` / `invalid JWT` / 401/403 | Stale or revoked session (tab left open too long, laptop slept, refresh token rotated elsewhere) | Automatic: the save path refreshes the session before the write and, if the **direct table write** or the save RPC is still refused as unauthenticated, refreshes once more and retries that same write (once) before degrading to the service-role fallback. Only a session that cannot be refreshed at all asks the owner to sign in again — with a plain-language notice in the editor and a toast that no longer blames the database (`SESSION_EXPIRED_SAVE_MESSAGE` in `src/lib/autoSave.ts`). Edits stay in the local draft meanwhile. |
 | `relation "public.…" does not exist` (`42P01`) | Migrations never applied to this project | Run `supabase db push` (or paste `supabase/migrations/*.sql` into the SQL Editor). |
 | `POST /api/website/save … HTTP 404` | The save API route is not on this deployment (older build) | Redeploy — the route ships in `api/index.ts` / `server.ts`. Edits stay on the device until then. |
 | `Failed to fetch` / "blocked by CORS" | Cross-origin caller (split dev ports, preview/custom domain) hitting the API before CORS headers existed | Fixed: `server/cors.ts` (mounted in both entrypoints) answers the preflight and echoes the origin. Also cross-check `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` — a wrong project URL makes the DIRECT sync fail; the service-role fallback still saves. |
 | Network / `fetch failed` / 5xx | Transient outage | Automatic retry with backoff (3 attempts); edits stay saved on the device. |
 | "Could not load your existing data…" (legacy) | Pre-fix deployments where a one-time hydration blip blocked all later saves | Redeploy from `main` — hydration now self-heals on the next save. |
 
-### 9a. Isolating an RLS problem manually (optional — testing only)
+### 9a. Website Editor save permissions — what must be true
+
+A save that reaches Supabase travels through ONE caller-scoped transaction:
+
+```
+save_owner_editor_state(jsonb)          -- security invoker wrapper
+  └─ nexora_save_owner_workspace(jsonb) -- SECURITY DEFINER, owns the tx
+       └─ sync_owner_contact(jsonb)     -- SECURITY INVOKER → runs AS THE OWNER
+```
+
+Because the last hop runs with the signed-in owner's privileges, **both** halves
+must be right for `profiles`, `owner_editor_state`, and related tables (`services`,
+`stylists`, `loyalty_config`, `loyalty_rewards`):
+
+1. **Grants** — `authenticated` needs `select, insert, update, delete` across all
+   public tables in the schema. Run `supabase/migrations/20261010_salon_profile_rls_and_grants.sql`,
+   `supabase/migrations/20261011_comprehensive_tenant_rls_audit.sql`, and
+   `supabase/migrations/20261012_production_schema_reconciliation.sql`
+   (either via `supabase db push` or by pasting into Supabase Dashboard → SQL Editor).
+   They execute:
+   - `GRANT USAGE ON SCHEMA public TO authenticated;`
+   - `GRANT SELECT, INSERT, UPDATE, DELETE ON <tables> TO authenticated;`
+   - `GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated;`
+   - and immediately revoke privileges that are **not** row-scoped:
+     `TRUNCATE` bypasses RLS completely (it would let any signed-in user wipe every
+     salon's data in one statement), and `REFERENCES` / `TRIGGER` / `MAINTAIN` are never
+     used by the save path. Net effect = full row-scoped DML privileges for the owner.
+2. **Policies** — RLS enabled with tenant-scoped policies (`FOR SELECT`, `FOR INSERT`,
+   `FOR UPDATE`, `FOR DELETE`), including:
+   - `profiles` / `salon_profiles` / `website_profiles`
+   - `salons`, `organizations`, `organization_members`, `salon_hours`, `salon_customers`
+   - `owner_editor_state`
+   - `services`, `stylists`, `staff`, `staff_services`, `staff_schedules`
+   - `bookings`, `booking_items`, `reviews`
+   - `loyalty_config`, `loyalty_rewards`
+   - `in_app_notifications` / `notifications`
+
+### 9b. Applying the migrations in Supabase SQL Editor
+
+To apply all required permissions, schema reconciliation, and RLS policies at once:
+
+1. Open your **Supabase Project Dashboard** → **SQL Editor** → **New Query**.
+2. Run `supabase/migrations/20261010_salon_profile_rls_and_grants.sql`, `supabase/migrations/20261011_comprehensive_tenant_rls_audit.sql`, and `supabase/migrations/20261012_production_schema_reconciliation.sql` from this repository.
+3. Click **Run** (or press `Ctrl+Enter` / `Cmd+Enter`).
+4. Verify execution in the Results panel: PostgREST schema cache reloads automatically via `NOTIFY pgrst, 'reload schema'`.
+
+To verify that permissions and RLS policies are active:
+
+```sql
+-- 1) Verify RLS is enabled and owner policies are present:
+select c.relname as table_name,
+       c.relrowsecurity as rls_enabled,
+       (select count(*) from pg_policies p
+        where p.schemaname = 'public' and p.tablename = c.relname) as policy_count
+from pg_class c
+join pg_namespace n on n.oid = c.relnamespace
+where n.nspname = 'public'
+  and c.relname in ('profiles', 'owner_editor_state', 'services', 'stylists', 'staff', 'bookings', 'booking_items', 'loyalty_config', 'loyalty_rewards')
+order by c.relname;
+-- Expected: rls_enabled = true for all, policy_count >= 1 for each table.
+
+-- 2) Verify privileges for the authenticated role:
+select table_name,
+       grantee,
+       string_agg(privilege_type, ', ' order by privilege_type) as privileges
+from information_schema.role_table_grants
+where table_schema = 'public'
+  and grantee = 'authenticated'
+  and table_name in ('profiles', 'owner_editor_state', 'services', 'stylists', 'staff', 'bookings', 'booking_items', 'loyalty_config', 'loyalty_rewards')
+group by table_name, grantee
+order by table_name;
+-- Expected: SELECT, INSERT, UPDATE, DELETE present on all tables.
+
+-- 3) Verify TRUNCATE is NOT granted (RLS safety check):
+select has_table_privilege('authenticated', 'public.profiles', 'TRUNCATE') as can_truncate;
+-- Expected: false
+```
+
+Session handling is not part of the schema problem: the client refreshes a
+stale/expiring access token before the write, and after an auth-rejection it
+refreshes once more and retries the same write — the direct table sync
+(`runSalonSavePipeline`), the save RPC (`src/lib/ownerEditorState.ts`) or the
+service-role fallback — before reporting anything (`src/lib/authSession.ts`).
+Only a session that cannot be refreshed is surfaced as "sign in again", with
+the in-editor notice; a GRANT/RLS rejection is deterministic and is reported
+immediately instead (retrying it would change nothing).
+
+### 9c. Isolating an RLS problem manually (optional — testing only)
 
 If you want to prove a save failure is RLS-caused by disabling RLS, use the
 two helper scripts (they are NOT migrations — run them from the SQL Editor):
@@ -267,10 +358,10 @@ print:
 ```sql
 -- Privileges for the authenticated role (must list select/insert/update/delete
 -- for every tenant table after applying 20260907_owner_save_grants.sql):
-select tablename, privilege_type
+select table_schema, table_name, privilege_type
 from information_schema.role_table_grants
-where grantee = 'authenticated' and schemaname = 'public'
-order by tablename, privilege_type;
+where grantee = 'authenticated' and table_schema = 'public'
+order by table_name, privilege_type;
 
 -- RLS policies per table (00001_init.sql creates owner-scoped policies):
 select tablename, policyname, cmd
@@ -299,10 +390,11 @@ schema/RLS change). Items 1–3 are hard gates; 4–6 are hygiene.
    policies each (`owner_id = auth.uid()`; profiles: `id = auth.uid()`), and
    **no** `USING (true)` / `FOR ALL` policy without a `TO <role>` clause —
    a permissive "enable full access for all" policy is a cross-tenant hole
-   in a multi-tenant app (see §9a).
+   in a multi-tenant app (see §9b).
    - Idempotent repair: run **`supabase/rls-restore-production.sql`**.
-   - Verify: the `pg_policies` query in §9a (expect `policy_count = 4` per
-     editor table, `rls_enabled = t`), **plus the cross-tenant negative
+   - Verify: the `pg_policies` query in §9b (expect `policy_count = 4` per
+     editor table — 5 on `profiles`, which also carries the combined
+     "Users can insert/update their own profile" policy — `rls_enabled = t`), **plus the cross-tenant negative
      test**: sign in as a second account and
      `SELECT count(*) FROM profiles WHERE id IS DISTINCT FROM auth.uid();`
      must return **0**. A positive "my data saved" test alone cannot catch
@@ -351,12 +443,19 @@ curl -s https://<your-domain>/api/health?deep=1 | jq
 ```
 
 The answer carries `mode` (`live`/`mock`), `bookingReady`, per-item `checks[]`
-and a `problems[]` list. Secrets are never echoed — only whether they exist.
+and a `problems[]` list. Secrets are never echoed — keys are reported as
+booleans, and failed probes surface their Postgres/PostgREST error **code**
+(e.g. `401`, `PGRST301`, `42501`) plus a sanitized message, never key material.
+Plain `/api/health` already runs one lightweight `database_access` probe
+(head-only count on `profiles`), so a deployment whose keys were refused is
+`degraded` even without `?deep=1`.
 
 | `problems[]` entry | What it means | Fix |
 |---|---|---|
 | `SUPABASE_ANON_KEY … is missing` | Only the URL (± service-role key) is configured. Before the fix this **crashed the API at import time**, so every `/api/*` route answered an un-parseable HTML 500 — the exact "Server error (HTTP 500)" the checkout reported. | Set `SUPABASE_ANON_KEY` (or `VITE_SUPABASE_ANON_KEY`) in the hosting environment and redeploy. |
 | `SUPABASE_SERVICE_ROLE_KEY is missing` | The API writes with the anon key, so RLS rejects authenticated booking writes (`42501`). | Set `SUPABASE_SERVICE_ROLE_KEY` server-side (never in the browser bundle). |
+| `database access rejected (code 401 / PGRST301 …)` | The API key this deployment presents is **not accepted** by the project at `supabase.host` — stale key, key pasted from a different project, or rotated/legacy keys disabled. Presence checks stay green in this state, while every query fails and every public `?site=` page answers "The database is not configured…". | In THAT Supabase project (Settings → API) re-copy the anon/publishable key into `SUPABASE_ANON_KEY` and the service_role/secret key into `SUPABASE_SERVICE_ROLE_KEY`, keep `SUPABASE_URL` on the same project, then **redeploy** — Vercel only applies environment changes to a new deployment. |
+| `database permission denied (code 42501) …` | The key authenticates but lacks table access: missing grants, or a non-service key blocked by Row Level Security. | Verify `SUPABASE_SERVICE_ROLE_KEY` is the service_role/secret key (not the anon key) and re-apply the grants from `20260907_owner_save_grants.sql`. |
 | `Cannot read the bookings table: …` | Migrations not applied, or the project is paused. | Run `supabase/migrations/00001_init.sql`, then `20260907_owner_save_grants.sql`. |
 | `No salon profile exists …` | An authenticated booking cannot resolve the NOT NULL `owner_id`. | Publish the salon (so `profiles.subdomain` matches the site host) or set `DEFAULT_OWNER_ID`. |
 
@@ -412,3 +511,36 @@ npm run verify -- --api https://your-host   # + table probes + RLS reality + API
 
 If stage 2 reports a missing table, the migrations in
 `supabase/migrations/` were not fully applied to that project.
+
+## Targeted repair: mixed legacy services + normalized website save
+
+When `supabase/repairs/diagnose_website_save_schema.sql` reports missing salon
+contact/location columns, `services.salon_id` / `price_paise` / visibility
+columns, `staff_schedules.is_working`, and the atomic save helpers while the
+underlying tables already exist, review and apply:
+
+`supabase/migrations/20261026000000_website_save_schema_bridge.sql`
+
+Back up first. Run this **entire file alone** in the SQL Editor. It contains one
+transaction, additive columns, the contact helper, and the restored atomic RPC.
+It is repeatable; it does not drop tables, disable RLS, change existing grants,
+or provision organizations/memberships. The contact helper updates only the
+caller's profile; the atomic RPC updates one authorized salon. Existing
+`services.owner_id NOT NULL` is supported by supplying the authenticated actor
+on new service inserts. Legacy services without a salon stay unlinked and are
+not silently assigned or published; migrating those requires a separately
+verified ownership mapping. An attempt to reuse an unlinked legacy service UUID
+is rejected, not reported as a successful no-op.
+
+After applying, rerun the read-only diagnostic, then save from the signed-in
+editor and reload to confirm persisted services/profile. Test the public page
+separately. A `Select a salon owned by this account` error indicates a remaining
+workspace/membership issue, not a reason to disable RLS or assign an arbitrary
+owner. If any statement fails, the transaction is rolled back; capture that
+exact error before applying another migration. Passing the diagnostic checks
+presence only, not every constraint, trigger, permission or account mapping.
+
+Local regression coverage: `tests/websiteSaveSchemaBridge.test.ts` reproduces
+the reported missing objects and the legacy NOT NULL owner column, verifies
+repeat application and save/reload, and checks rollback and tenant boundaries.
+This is not a claim of a live production migration or verification.

@@ -1,5 +1,57 @@
 @import "tailwindcss";
 
+[data-template-customer-home] :is(h2,h3,h4) { text-shadow: none !important; }
+
+/* All template themes share customer interactions while keeping their brand. */
+.template-brand-scope { font-family: var(--template-body-font); }
+.template-brand-scope :is(h1,h2,h3,h4,h5,h6,.font-display) { font-family: var(--template-heading-font) !important; }
+.template-brand-scope .font-sans { font-family: var(--template-body-font) !important; }
+.template-brand-scope :is(article,.customer-card) { border-radius: var(--brand-radius, 1rem); }
+.template-customer-dialog { padding: 0; border: 0; width: min(900px, calc(100vw - 32px)); max-width: 100%; height: min(90dvh, 1000px); max-height: 100dvh; border-radius: 24px; color: #17202d; background: #f8fafc; box-shadow: 0 24px 80px #0005; overscroll-behavior: contain; }
+.template-customer-dialog::backdrop { background: #030712a6; backdrop-filter: blur(6px); }
+.customer-panel-header { background: #fff; border-color: #e2e8f0; }
+.customer-demo-main { max-width: 760px; width: 100%; margin-inline: auto; }
+.customer-demo-label { background: color-mix(in srgb, var(--customer-accent) 8%, white); color: #334155; }
+.customer-card { padding: 20px; background: #fff; border: 1px solid #e2e8f0; border-radius: 20px; transition: box-shadow .2s, transform .2s; }
+.customer-card:hover { box-shadow: 0 8px 24px #0f172a08; }
+.customer-button,.customer-button-secondary { min-height: 44px; border-radius: 12px; padding: 10px 16px; display: inline-flex; justify-content: center; align-items: center; gap: 7px; font-size: 13px; font-weight: 700; cursor: pointer; transition: opacity .2s; }
+.customer-button { background: var(--customer-accent, #17202d); color: var(--customer-on-accent, white); border: 1px solid transparent; }
+.customer-button-secondary { border: 1px solid #cbd5e1; background: transparent; }
+.customer-button:hover,.customer-button-secondary:hover { opacity: .8; }
+.customer-chip { min-height: 36px; border: 1px solid #e2e8f0; border-radius: 99px; padding: 8px 12px; font-size: 12px; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
+.customer-chip.selected { background: var(--customer-accent); color: var(--customer-on-accent, white); border-color: transparent; }
+.customer-field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 600; min-width: 0; }
+.customer-field :is(input,select,textarea) { width: 100%; min-height: 44px; background: #fff; color: #17202d; border: 1px solid #cbd5e1; border-radius: 12px; padding: 10px 12px; font-size: 14px; font-weight: 400; }
+.customer-search { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 12px 16px; border: 1px solid #cbd5e1; background: #fff; border-radius: 16px; }
+.customer-search input { min-width: 0; flex: 1; background: transparent; outline: none; font-size: 14px; }
+.customer-search button { min-height: 32px; min-width: 32px; }
+.customer-promo { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 20px; border-radius: 20px; background: color-mix(in srgb, var(--customer-accent) 8%, white); }
+.customer-promo > div { flex: 1; min-width: 150px; }
+.customer-reward-card { padding: 28px; border-radius: 24px; color: var(--customer-on-accent, white); background: var(--customer-accent); }
+.customer-summary > div { display: flex; justify-content: space-between; align-items: start; gap: 24px; padding: 9px 0; font-size: 13px; border-bottom: 1px solid #e2e8f0; }
+.customer-summary dt { opacity: .6; }
+.customer-summary dd { font-weight: 600; text-align: right; overflow-wrap: anywhere; max-width: 65%; }
+.customer-steps { display: flex; justify-content: space-between; gap: 6px; font-size: 10px; }
+.customer-steps li { display: flex; flex: 1; flex-direction: column; align-items: center; gap: 6px; text-align: center; opacity: .4; }
+.customer-steps li.active { opacity: 1; }
+.customer-steps li span { width: 26px; height: 26px; border: 1px solid currentColor; border-radius: 50%; display: grid; place-items: center; }
+.customer-steps li.active span { background: var(--customer-accent); color: var(--customer-on-accent, white); border-color: transparent; }
+.customer-avatar,.customer-success { display: grid; place-items: center; width: 64px; height: 64px; background: color-mix(in srgb, var(--customer-accent) 12%, white); border-radius: 50%; overflow: hidden; }
+.customer-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.customer-demo-nav { position: sticky; bottom: 0; display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); background: #ffffffef; backdrop-filter: blur(14px); border-top: 1px solid #e2e8f0; padding: 6px 6px max(6px, env(safe-area-inset-bottom)); z-index: 40; }
+.customer-demo-nav button { min-height: 52px; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 4px; font-size: 10px; cursor: pointer; opacity: .6; }
+.customer-demo-nav button[aria-current] { color: var(--customer-nav-accent, var(--customer-accent)); opacity: 1; font-weight: 700; }
+.customer-dark { background: #101116; color: #f3f4f6; }
+.customer-dark :is(.customer-panel-header,.customer-card,.customer-demo-nav) { background: #191b22; border-color: #ffffff18; }
+.customer-dark :is(.customer-chip,.customer-button-secondary,.customer-summary > div) { border-color: #ffffff24; }
+.customer-dark :is(.customer-search,.customer-field input,.customer-field select) { background: #191b22; color: #f3f4f6; border-color: #ffffff24; }
+.customer-dark .customer-promo { background: #23252f; }
+.template-customer-dialog :is(button,input,select):focus-visible { outline: 2px solid var(--customer-accent); outline-offset: 3px; }
+.template-customer-dialog button:disabled { opacity: .35; cursor: not-allowed; }
+.template-customer-dialog :is(h1,h2,h3,h4,h5,h6) { text-shadow: none; }
+@media (max-width: 640px) { .template-customer-dialog { width: 100%; height: 100dvh; border-radius: 0; margin: 0; } .customer-card { padding: 16px; } }
+@media (prefers-reduced-motion: reduce) { .customer-card,.customer-button,.customer-button-secondary { transition: none; } }
+
 @theme {
   --color-surface-tint: #bc004f;
   --color-on-surface: #151c27;
@@ -100,6 +152,42 @@
 }
 
 @layer base {
+  /* Mobile-appliance containment: nothing may force horizontal body overflow.
+     Every template surface inherits these rules, so a fixed desktop width in
+     one component can never create a page-level horizontal scrollbar. */
+  html {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: hidden;
+    overflow-y: scroll;
+    scroll-behavior: smooth;
+    scrollbar-gutter: stable;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
+  body,
+  #root {
+    width: 100%;
+    max-width: 100%;
+    min-height: 100dvh;
+    overflow-x: hidden;
+  }
+
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  body {
+    margin: 0;
+    font-family: var(--font-body);
+    /* Stops accidental double-tap zoom on buttons/links while keeping native
+       scroll + pinch behaviour everywhere else. */
+    touch-action: manipulation;
+  }
+
   :root {
     --primary-accent: #9f1239;
     --theme-primary: #9f1239;
@@ -117,13 +205,53 @@
     --font-mono: 'JetBrains Mono', monospace;
   }
 
-  body {
-    font-family: var(--font-body);
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  a[role='button'] {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  img {
+    max-width: 100%;
+    height: auto;
+    box-sizing: border-box;
+  }
+
+  video,
+  iframe {
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  input,
+  select,
+  textarea {
+    max-width: 100%;
+    box-sizing: border-box;
   }
 
   h1, h2, h3, h4, h5, h6, .font-display {
     font-family: var(--font-display);
     text-shadow: var(--heading-text-shadow, 0 1px 3px rgba(0, 0, 0, 0.45));
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    hyphens: auto;
+    /* Titles must wrap as words, never collapse into a one-letter-wide
+       vertical strip because an ancestor squeezed their width. */
+    white-space: normal;
+  }
+
+  /* Long words, URLs and salon names wrap anywhere instead of overflowing. */
+  p, span, a, li, label, button {
+    overflow-wrap: anywhere;
   }
 
   .font-mono-caps {
@@ -131,6 +259,67 @@
     text-transform: uppercase;
     letter-spacing: 0.05em;
   }
+}
+
+/* Mobile form controls need a reliable touch target even when a feature owns
+   its own styling. Buttons remain opt-in so compact icon controls keep their
+   intentional visual size; primary actions use `min-h-11` in their component. */
+@media (max-width: 767px) {
+  input:not([type='checkbox']):not([type='radio']),
+  select,
+  textarea {
+    min-height: 44px;
+  }
+
+  textarea {
+    min-height: 96px;
+  }
+}
+
+/* Scoped branding overrides for preview */
+.branding-applied {
+  background-color: var(--bg-color);
+  font-family: var(--font-body);
+}
+
+.branding-applied h1, 
+.branding-applied h2, 
+.branding-applied h3, 
+.branding-applied h4, 
+.branding-applied h5, 
+.branding-applied h6, 
+.branding-applied .font-display {
+  font-family: var(--font-display) !important;
+  text-transform: var(--heading-transform) !important;
+}
+
+.branding-applied button:not(.layout-stable-fixed button) {
+  border-radius: var(--radius-button) !important;
+}
+
+.branding-applied .btn-outline {
+  border: 2px solid var(--primary-accent) !important;
+  background-color: transparent !important;
+  color: var(--primary-accent) !important;
+}
+
+.branding-applied .accent-badge {
+  background-color: var(--accent-color) !important;
+  color: #000000 !important; /* High contrast black for yellow-ish accents */
+}
+
+/* Keep fixed UI on its own paint layer so it cannot invalidate page layout. */
+.layout-stable-fixed {
+  contain: layout paint;
+  transform: translateZ(0);
+  will-change: transform;
+}
+
+/* Dynamic media keeps its footprint while embeds/images initialize. */
+.layout-stable-media {
+  contain: layout paint;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 360px;
 }
 
 /* Dynamic Accent Contrast & Heading Text-Shadow Utility Classes */
@@ -153,6 +342,31 @@
 .bg-dynamic-accent {
   background-color: var(--primary-accent);
   color: var(--accent-text-color, #ffffff);
+}
+
+/* Service catalog entry animation */
+@keyframes service-card-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(20px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-service-enter {
+  animation: service-card-enter 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.template-card-hover {
+  transition: all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.template-card-hover:hover {
+  transform: translateY(-8px) scale(1.02);
+  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
 }
 
 /* Material Symbols Styling */
@@ -200,3 +414,114 @@
   border: 1px solid rgba(227, 189, 195, 0.3);
 }
 
+/* ===========================================================================
+   Horizontal-scroll rows: completely hidden scrollbars on every engine.
+   Touch swipe physics and desktop trackpad/wheel horizontal scrolling stay
+   native — only the visible scrollbar chrome is removed. Both class names
+   are used across the template renderers, so both are defined here.
+   =========================================================================== */
+.scrollbar-none,
+.no-scrollbar {
+  scrollbar-width: none; /* Firefox */
+  -ms-overflow-style: none; /* IE / legacy Edge */
+}
+.scrollbar-none::-webkit-scrollbar,
+.no-scrollbar::-webkit-scrollbar {
+  display: none; /* Chrome / Safari / WebKit */
+  width: 0;
+  height: 0;
+}
+
+/* Mobile sheets & modals: always fit the viewport width with breathing room,
+   never exceed a comfortable reading width, and scroll internally instead of
+   pushing the page behind them. */
+.mobile-sheet {
+  width: calc(100% - 24px);
+  max-width: 420px;
+  max-height: 90dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Compact app-like spacing for mobile template surfaces. Buttons keep a
+   44px minimum touch area even when their visual padding stays compact. */
+@media (max-width: 767px) {
+  .app-compact-buttons button {
+    min-height: 44px;
+  }
+
+  /* Fixed desktop widths must never reach a phone viewport. These guards stop
+     the historic offenders from forcing horizontal body overflow. */
+  .w-\[400px\],
+  .w-\[500px\],
+  .min-w-\[800px\] {
+    max-width: 100% !important;
+    min-width: 0 !important;
+  }
+}
+
+/* Embedded account screens inherit the current salon's dark appearance. */
+.customer-dark .customer-embedded :is(.bg-slate-50,.bg-white) { background-color: #191b22; }
+.customer-dark .customer-embedded :is(.text-slate-900,.text-slate-800,.text-slate-950) { color: #f3f4f6; }
+.customer-dark .customer-embedded :is(.text-slate-500,.text-slate-600) { color: #b3b7c4; }
+.customer-dark .customer-embedded :is(.border-slate-200,.border-slate-300) { border-color: #ffffff24; }
+.customer-dark .customer-embedded input { color: #f3f4f6; }
+/* Category layouts keep the same sections while varying the composition. */
+@container salon (min-width: 768px) {
+  [data-template-layout="modern_minimalist"] #home-section,
+  [data-template-layout="clinical_clean"] #home-section,
+  [data-template-layout="urban_monochrome"] #home-section,
+  [data-template-layout="gents_club"] #home-section { min-height: 520px; }
+  [data-template-layout="modern_minimalist"] #home-section > .absolute,
+  [data-template-layout="clinical_clean"] #home-section > .absolute,
+  [data-template-layout="urban_monochrome"] #home-section > .absolute,
+  [data-template-layout="gents_club"] #home-section > .absolute { left: 42%; }
+  [data-template-layout="modern_minimalist"] #home-section > .relative,
+  [data-template-layout="clinical_clean"] #home-section > .relative,
+  [data-template-layout="urban_monochrome"] #home-section > .relative,
+  [data-template-layout="gents_club"] #home-section > .relative { margin-left: 0; max-width: 62%; }
+  [data-template-layout="zen_emerald"] #home-section,
+  [data-template-layout="earth_bamboo"] #home-section,
+  [data-template-layout="botanical_wellness"] #home-section,
+  [data-template-layout="resort_luxe"] #home-section { text-align: center; }
+  [data-template-layout="zen_emerald"] #home-section > .relative,
+  [data-template-layout="earth_bamboo"] #home-section > .relative,
+  [data-template-layout="botanical_wellness"] #home-section > .relative,
+  [data-template-layout="resort_luxe"] #home-section > .relative { max-width: 800px; }
+  [data-template-layout="bento_grid"] #packages-section article,
+  [data-template-layout="candy_playroom"] #packages-section article { border-radius: 28px; }
+}
+
+/* All registered designs have explicit desktop compositions; phones share a
+   readable single-column hero and keep customer actions in the common engine. */
+@container salon (min-width: 768px) {
+  [data-template-composition] #home-section:not([data-vip-source-website]) { min-height: 520px; }
+  [data-template-composition] .template-hero-copy { max-width: var(--template-hero-width); }
+  [data-template-composition="split-left"] .template-hero-copy { margin-left: 0; margin-right: auto; }
+  [data-template-composition="split-left"] .template-hero-image { left: 35%; }
+  [data-template-composition="split-right"] .template-hero-copy { margin-right: 0; margin-left: auto; }
+  [data-template-composition="split-right"] .template-hero-image { right: 35%; }
+  [data-template-composition="centered"] .template-hero-copy { text-align: center; }
+  [data-template-composition="editorial"] .template-hero-copy { margin-left: 4%; margin-right: auto; border-left: 2px solid var(--theme-secondary); }
+  [data-template-composition="panorama"] #home-section { align-items: flex-end; min-height: 600px; }
+  [data-template-composition="panorama"] .template-hero-copy { margin-bottom: 0; }
+  [data-template-composition] .template-service-grid { grid-template-columns: repeat(var(--template-service-columns), minmax(0, 1fr)); gap: var(--template-grid-gap); }
+  [data-template-composition] .template-gallery-grid > div { aspect-ratio: var(--template-gallery-ratio); }
+}
+.template-brand-scope .vip-source-primary,
+.template-brand-scope .vip-source-secondary,
+.template-brand-scope .vip-source-frame,
+.template-brand-scope .vip-source-photo { border-radius: var(--brand-radius, 1rem); }
+.template-brand-scope .vip-source-website { background-color: var(--brand-background, #080808); }
+
+.template-customer-desktop { width:100%; scroll-margin-top:80px; border-bottom:1px solid #cbd5e1; background:#f8fafc; color:#17202d; }
+.template-customer-desktop-grid { display:grid; grid-template-columns:240px minmax(0,1fr); gap:32px; padding:32px; max-width:1440px; margin:auto; }
+.template-customer-desktop aside nav { display:flex; flex-direction:column; gap:8px; position:sticky; top:100px; }
+.template-customer-desktop aside button { min-height:48px; padding:12px 16px; text-align:left; border-radius:12px; font-weight:600; font-size:14px; }
+.template-customer-desktop aside button[aria-current="page"] { background:var(--customer-accent); color:var(--customer-on-accent); }
+.template-customer-desktop .customer-desktop-hidden { display:none; }
+.template-customer-desktop .customer-demo-main { width:100%; max-width:none; padding:24px; }
+.template-customer-desktop .customer-desktop-content { max-width:none; min-height:60vh; }
+.template-customer-desktop.customer-dark { background:#101014; color:#f3f4f6; border-color:#ffffff24; }
+
+@media (prefers-reduced-motion:reduce) { .animate-service-enter { animation:none; opacity:1; transform:none; } }

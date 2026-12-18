@@ -6,6 +6,7 @@ import type { BookingStatus } from './lib/bookingStatus.js';
  */
 export type AppView =
   | 'landing'
+  | 'templates'
   | 'wizard'
   | 'preview'
   | 'dashboard'
@@ -31,6 +32,7 @@ export type BusinessTypeId =
   | 'lash_brow'          // Lash & Brow Bar
   | 'ayurvedic_spa'      // Ayurvedic Rejuvenation Spa
   | 'ayurvedic_wellness_spa' // Ayurvedic & Wellness Spa
+  | 'vip_black_gold' // Separate all-purpose Black & Gold source design
   | 'luxury_hair_salon' // Premium Luxury Hair Salon
   | 'bridal_makeover_studio' // Bridal & Makeover Studio
   | 'family_salon' // Modern Unisex Family Salon
@@ -60,6 +62,7 @@ export type LayoutStyle =
   | 'chic_nude'
   | 'ayurvedic_terracotta'
   | 'botanical_wellness'
+  | 'black_gold_signature'
   | 'haute_luxe'
   | 'ivory_pearl_bridal'
   | 'family_fresh'
@@ -167,14 +170,36 @@ export interface SocialVideo {
   thumbnailUrl: string;
   categoryTag: VideoCategoryTag;
   isOwnerVideo: boolean; // true if added by owner ("yours"), false for default ("showcase")
+  isDemo?: boolean;
   views?: string;
   transformationTag?: string;
+}
+
+/** A published portfolio image managed from the salon dashboard. */
+export interface LookbookPhoto {
+  id: string;
+  url: string;
+  title?: string;
+  tag?: string;
+  alt?: string;
 }
 
 export interface HomeServiceConfig {
   enabled: boolean;
   baseCharge: number;
   radiusLimitKm: number;
+}
+
+/**
+ * Settings reserved for the VIP Black & Gold template.  They stay on the
+ * tenant profile so the same salon can be published safely without creating
+ * a second account or a duplicate salon record.
+ */
+export interface VipExperienceConfig {
+  enabled: boolean;
+  inviteOnly: boolean;
+  conciergeLabel: string;
+  privateSuiteEnabled: boolean;
 }
 
 export type PromoBannerTheme = 
@@ -219,6 +244,9 @@ export interface SalonProfile {
   businessName: string;
   ownerName: string;
   ownerRole: string;
+  ownerBio?: string;
+  ownerExperience?: string;
+  ownerQualifications?: string;
   phone: string;
   whatsapp: string;
   email: string;
@@ -242,6 +270,7 @@ export interface SalonProfile {
   latitude?: number;
   longitude?: number;
   homeService?: HomeServiceConfig; // Added this
+  vipExperience?: VipExperienceConfig;
   promotionalBanner?: PromotionalBannerConfig;
   instagramHandle: string;
   facebookPage?: string;
@@ -251,10 +280,28 @@ export interface SalonProfile {
   tiktokUrl?: string;
   googleBusinessUrl?: string;
   socialVideos?: SocialVideo[];
+  testimonials?: Array<{ id: string; name: string; location: string; rating: number; serviceName: string; comment: string; avatarUrl: string; date: string }>;
+  gallery?: Array<{ id: string; url: string; title: string; tag: string }>;
+  isVerified?: boolean;
+  publicRating?: { average: number; count: number };
+  sectionVisibility?: Partial<Record<'header' | 'hero' | 'metrics' | 'about' | 'services' | 'offers' | 'promoPopup' | 'stylists' | 'testimonials' | 'gallery' | 'location' | 'whatsappFloat', boolean>>;
+  sectionHeadings?: Record<string, string>;
+  /** Dashboard-managed portfolio images. An explicit empty list stays empty. */
+  lookbookPhotos?: LookbookPhoto[];
   requireDeposit: boolean;
   depositPercentage: number;
   themeAccentKey?: string;
+  /** True unless the salon has explicitly paused online bookings. */
+  acceptsOnlineBookings?: boolean;
   customAccentColor?: string;
+  /** Universal brand tokens applied by every registered template. */
+  primaryColor?: string;
+  secondaryColor?: string;
+  backgroundColor?: string;
+  headingStyle?: 'classic' | 'modern' | 'editorial' | 'bold';
+  buttonStyle?: 'rounded' | 'pill' | 'square' | 'soft';
+  borderRadius?: 'none' | 'small' | 'medium' | 'large';
+  appearance?: 'light' | 'dark' | 'system';
   landmark?: string;
   foundingYear?: string;
   workingHoursMonFri?: string;
@@ -262,18 +309,47 @@ export interface SalonProfile {
   workingHoursSun?: string;
   whiteLabelEnabled?: boolean;
   offers?: SalonOffer[];
+  scentProfile?: string;
+  soundscape?: string;
+  consultationStyle?: string;
+  faviconLetter?: string;
+  faviconColor?: string;
+  customFaviconUrl?: string;
+  socialShareImageUrl?: string;
+  seoKeywords?: string;
+  seoTitle?: string;
+  seoDescription?: string;
+  headingFont?: string;
+  bodyFont?: string;
+  /** Website packages bundle existing services; catalogue prices stay authoritative. */
+  packages?: SalonPackage[];
+}
+
+export interface SalonPackage {
+  id: string;
+  name: string;
+  description: string;
+  serviceIds: string[];
+  isActive: boolean;
 }
 
 export interface SalonService {
   id: string;
+  imageUrl?: string;
   name: string;
   category: string;
   durationMinutes: number;
+  /** Payable INR amount, used by both booking totals and normalized price_paise. */
   price: number;
+  /** Optional regular INR price before a sale. Never used to calculate charges. */
+  originalPrice?: number;
   description: string;
   icon: string;
   popular?: boolean;
   showDuration?: boolean; // Defaults to true if undefined. When false, duration is hidden on public website menu.
+  gender?: 'All genders' | 'Women' | 'Men' | 'Kids';
+  parentServiceId?: string; // Optional reference to parent service when treated as add-on/upgrade
+  serviceId?: string; // Optional reference alias for explicit linking
 }
 
 export type StaffAccessRole = 'Service Provider (Assigned)' | 'Manager (Full Access)' | 'Receptionist (Frontdesk)';
@@ -300,6 +376,8 @@ export interface Stylist {
   hidePhone?: boolean;
   assignedServices?: string[];
   bio?: string;
+  /** Public portfolio destination; defaults to the website gallery. */
+  portfolioUrl?: string;
   schedule?: DaySchedule[];
 }
 
@@ -616,5 +694,3 @@ export interface StaffPayoutHistoryItem {
   notes?: string;
   createdAt: string;
 }
-
-

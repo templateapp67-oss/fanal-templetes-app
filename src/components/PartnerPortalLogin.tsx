@@ -1,4 +1,5 @@
 import { safePartnerErrorMessage } from '../lib/partnerUiErrors';
+import { logPasswordLengths } from '../lib/authPasswordDiagnostics';
 import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import {
@@ -9,13 +10,17 @@ import {
   Hourglass,
   KeyRound,
   Loader2,
+  LogIn,
   RefreshCw,
   ShieldAlert,
 } from 'lucide-react';
 import { supabase, isMockSupabase } from '../lib/supabaseClient';
 import {
   fetchMyGrowthPartnerApplication,
+  ensureMyGrowthPartner,
   fetchMyGrowthPartnerRow,
+  isMissingPartnerSchemaError,
+  GROWTH_PARTNER_SCHEMA_MISSING_MESSAGE,
   GROWTH_PARTNER_INACTIVE_BODY,
   GROWTH_PARTNER_INACTIVE_TITLE,
   type GrowthPartner,
@@ -30,9 +35,11 @@ import {
   loadGrowthPartnerSession,
   signInGrowthPartner,
   signUpGrowthPartner,
+  submitGrowthPartnerApplication,
   signOutGrowthPartner,
   type GrowthPartnerViewer,
 } from '../lib/growthPartnerLogin';
+import { clearAllLocalUserState } from '../lib/salonStore';
 import {
   beginPartnerSessionLifetime,
   completePartnerPasswordReset,
@@ -65,11 +72,28 @@ import {
   type PartnerPortalLoginState,
 } from '../lib/partnerPortalAuth';
 import { clearAuthSessionLifetime } from '../lib/authRememberStorage';
-import { PARTNER_DASHBOARD_PATH } from '../lib/router';
+import { toPartnerApplicationError } from '../lib/partnerApplicationErrors';
+import {
+  KYC_DOCUMENT_TYPES,
+  kycDocumentSpec,
+  normalizeKycReference,
+  restrictKycReferenceInput,
+  validatePartnerApplication,
+  type PartnerApplicationFieldErrors,
+} from '../lib/partnerApplicationValidation';
+import {
+  PARTNER_DASHBOARD_PATH,
+  PARTNER_LOGIN_PATH,
+  isGrowthPartnerLoginPath,
+  isPartnerLoginPath,
+} from '../lib/router';
+import brandedLogo from '../assets/nexora-salonos-logo.png';
+import partnerHero from '../assets/nexora-partner-hero.jpg';
 import { Field, FormAlert, SubmitButton } from '../onboarding/screens/Shell';
 import {
   GrowthPartnerAdminReviewPanel,
   GrowthPartnerSignupForm,
+  validateGrowthPartnerSignupInput,
 } from './GrowthPartnerLogin';
 
 // ============================================================================
@@ -127,17 +151,13 @@ function StateCard({
 }
 
 /** The platform brand mark: logo image + wordmark, centered. */
-export const PartnerBrandMark: React.FC<{ logoSrc?: string }> = ({ logoSrc = PLATFORM_LOGO_URL }) => (
-  <div className="flex items-center justify-center gap-2" aria-label="Nexora">
-    <img src={logoSrc} alt="Nexora Logo" className="w-9 h-9 object-contain" />
-    <span
-      className="material-symbols-outlined text-[#C20E5A]"
-      style={{ fontVariationSettings: "'FILL' 1" }}
-      aria-hidden="true"
-    >
-      spa
-    </span>
-    <span className="text-2xl font-black tracking-tighter text-[#C20E5A]">Nexora</span>
+export const PartnerBrandMark: React.FC<{ logoSrc?: string }> = ({ logoSrc = brandedLogo }) => (
+  <div className="flex items-center justify-center gap-2 transition-transform duration-300 hover:scale-105" aria-label="Nexora SalonOS">
+    <img src={logoSrc} alt="Nexora SalonOS" className="h-12 w-12 rounded-xl object-contain shadow-sm" />
+    <div className="text-left leading-none">
+      <span className="block text-2xl font-black tracking-tight text-[#111827]">NEXORA</span>
+      <span className="block text-[0.65rem] font-black tracking-[0.35em] text-[#C20E5A]">SALONOS</span>
+    </div>
   </div>
 );
 
@@ -238,13 +258,18 @@ export const PartnerPortalLoginForm: React.FC<{
   onForgotPassword,
   onSwitchToSignup,
 }) => (
-  <main className="min-h-screen flex items-center justify-center px-4 py-10 bg-slate-50">
+  <main className="min-h-dvh flex items-center justify-center px-4 py-10 bg-slate-50">
     <motion.div
       initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
       className="max-w-md w-full bg-white rounded-3xl border border-slate-200 shadow-sm p-6 sm:p-8"
     >
       <PartnerBrandMark logoSrc={logoSrc} />
+      <img
+        src={partnerHero}
+        alt="Nexora partner growth showcase"
+        className="mt-5 h-32 w-full rounded-2xl object-cover object-center shadow-inner"
+      />
       <div className="mt-5 text-center">
         <p className="text-xs font-black uppercase tracking-[0.2em] text-slate-400">Growth Partner Portal</p>
         <h1 className="mt-1 text-2xl font-bold text-slate-900">{PARTNER_PORTAL_LOGIN_TITLE}</h1>
@@ -336,7 +361,7 @@ export const PartnerForgotPasswordForm: React.FC<{
   onSubmit: (event: React.FormEvent) => void;
   onBack: () => void;
 }> = ({ email, busy, error, success, accentHex = '#C20E5A', logoSrc, onEmailChange, onSubmit, onBack }) => (
-  <main className="min-h-screen flex items-center justify-center px-4 py-10 bg-slate-50">
+  <main className="min-h-dvh flex items-center justify-center px-4 py-10 bg-slate-50">
     <motion.div
       initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
@@ -421,7 +446,7 @@ export const PartnerSetPasswordForm: React.FC<{
   onSubmit,
   onSkip,
 }) => (
-  <main className="min-h-screen flex items-center justify-center px-4 py-10 bg-slate-50">
+  <main className="min-h-dvh flex items-center justify-center px-4 py-10 bg-slate-50">
     <motion.div
       initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
@@ -492,7 +517,7 @@ export const PartnerSetPasswordForm: React.FC<{
 );
 
 export const PartnerPortalVerifying: React.FC<{ logoSrc?: string }> = ({ logoSrc }) => (
-  <main className="min-h-screen flex items-center justify-center px-4 py-10 bg-slate-50">
+  <main className="min-h-dvh flex items-center justify-center px-4 py-10 bg-slate-50">
     <div
       role="status"
       aria-label={PARTNER_PORTAL_LOGIN_VERIFYING_LABEL}
@@ -506,7 +531,7 @@ export const PartnerPortalVerifying: React.FC<{ logoSrc?: string }> = ({ logoSrc
 );
 
 export const PartnerPortalMockNotice: React.FC<{ onBack?: () => void; logoSrc?: string }> = ({ onBack, logoSrc }) => (
-  <main className="min-h-screen flex items-center justify-center px-4 py-10 bg-slate-50">
+  <main className="min-h-dvh flex items-center justify-center px-4 py-10 bg-slate-50">
     <StateCard
       icon={<AlertCircle className="w-7 h-7 text-slate-400" />}
       title={PARTNER_PORTAL_LOGIN_MOCK_TITLE}
@@ -529,35 +554,82 @@ export const PartnerPortalMockNotice: React.FC<{ onBack?: () => void; logoSrc?: 
   </main>
 );
 
-/** The exact denial the spec requires for non-partners on `/partner/*`. */
+/**
+ * The exact denial the spec requires for non-partners on `/partner/*`.
+ *
+ * This is the default access-error card for a signed-in account that does not
+ * have the Growth Partner role. It always offers BOTH ways forward, clearly:
+ *
+ *   • "Become a Growth Partner" (Sign Up) — start a new partner application
+ *     with the current account;
+ *   • "Sign In" (Login) — the DIRECT sign-in flow for visitors who already
+ *     have a Growth Partner account: the current (non-partner) session is
+ *     signed out and the partner login form opens immediately.
+ *
+ * The old "Sign in with a different account" wording is gone on purpose: it
+ * read like an account-switcher instead of the login door it actually was.
+ */
 export const PartnerPortalUnauthorized: React.FC<{
   onBack?: () => void;
+  /** Direct Login / Sign In flow for an existing Growth Partner account. */
+  onSignIn?: () => void;
+  /**
+   * Legacy alias for `onSignIn` kept so older call sites keep working:
+   * signing "out of this account and into another one" IS the direct
+   * sign-in flow (it lands on the partner login form).
+   */
   onSwitchAccount?: () => void;
-}> = ({ onBack, onSwitchAccount }) => (
-  <main className="min-h-screen flex items-center justify-center px-4 py-10 bg-slate-50">
+  onApply?: () => void;
+  /**
+   * Why self-enrollment could not run (missing migration, a refusal, a network
+   * failure). Shown as its own line so the visitor is not told to "try again"
+   * for a problem an operator has to fix.
+   */
+  notice?: string | null;
+}> = ({ onBack, onSignIn, onSwitchAccount, onApply, notice }) => {
+  const handleSignIn = onSignIn ?? onSwitchAccount;
+  return (
+  <main className="min-h-dvh flex items-center justify-center px-4 py-10 bg-slate-50">
     <StateCard
       icon={<ShieldAlert className="w-7 h-7 text-slate-400" />}
       title={PARTNER_PORTAL_UNAUTHORIZED_TITLE}
       body={PARTNER_PORTAL_UNAUTHORIZED_BODY}
     >
       <p className="mt-2 text-xs text-slate-500">{PARTNER_PORTAL_UNAUTHORIZED_HINT}</p>
+      {notice ? <p role="status" className="mt-3 rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-xs font-semibold text-amber-900">{notice}</p> : null}
+      {/* Sign Up: apply for a brand-new Growth Partner account. */}
+      <button
+        type="button"
+        onClick={() => onApply?.()}
+        className="mt-6 w-full py-3 rounded-xl text-sm font-bold cursor-pointer bg-slate-900 text-white transition-opacity hover:opacity-90 shadow-sm"
+      >
+        Become a Growth Partner
+      </button>
+      {/* Sign In: promoted directly under Sign Up for existing partner accounts. */}
+      <button
+        type="button"
+        onClick={() => handleSignIn?.()}
+        className="mt-3 w-full py-3 rounded-xl border-2 border-slate-900 bg-white text-sm font-bold cursor-pointer text-slate-900 transition-opacity hover:opacity-80"
+      >
+        <span className="inline-flex items-center justify-center gap-2">
+          <LogIn className="w-4 h-4" aria-hidden="true" />
+          Sign In
+        </span>
+      </button>
+      <p className="mt-2 text-xs text-slate-500">
+        Already have a Growth Partner account? Sign in with it to open your partner dashboard.
+      </p>
       <button
         type="button"
         onClick={() => onBack?.()}
-        className="mt-6 w-full py-3 rounded-xl text-sm font-bold cursor-pointer bg-slate-100 text-slate-800 transition-opacity hover:opacity-90"
+        className="mt-3 w-full py-2.5 rounded-xl text-sm font-bold cursor-pointer bg-slate-100 text-slate-700 transition-opacity hover:opacity-90"
       >
         Back to app
       </button>
-      <button
-        type="button"
-        onClick={() => onSwitchAccount?.()}
-        className="mt-3 w-full text-sm font-bold text-slate-500 hover:text-slate-800 cursor-pointer"
-      >
-        Sign in with a different account
-      </button>
     </StateCard>
   </main>
-);
+  );
+};
 
 export const PartnerPortalPendingReview: React.FC<{
   submittedAt?: string | null;
@@ -571,7 +643,7 @@ export const PartnerPortalPendingReview: React.FC<{
     return Number.isNaN(parsed.getTime()) ? '' : parsed.toLocaleString();
   })();
   return (
-    <main className="min-h-screen flex items-center justify-center px-4 py-10 bg-slate-50">
+    <main className="min-h-dvh flex items-center justify-center px-4 py-10 bg-slate-50">
       <StateCard
         icon={<Hourglass className="w-7 h-7 text-slate-400" />}
         title={PARTNER_PORTAL_PENDING_TITLE}
@@ -592,6 +664,7 @@ export const PartnerPortalPendingReview: React.FC<{
             Check again
           </span>
         </button>
+
         <button
           type="button"
           onClick={() => onBack?.()}
@@ -599,12 +672,13 @@ export const PartnerPortalPendingReview: React.FC<{
         >
           Back to app
         </button>
+        {/* Direct Sign In: opens the partner login form for an existing account. */}
         <button
           type="button"
           onClick={() => onSwitchAccount?.()}
           className="mt-3 w-full text-sm font-bold text-slate-500 hover:text-slate-800 cursor-pointer"
         >
-          Sign in with a different account
+          Sign In
         </button>
       </StateCard>
     </main>
@@ -615,7 +689,7 @@ export const PartnerPortalRejected: React.FC<{
   onBack?: () => void;
   onSwitchAccount?: () => void;
 }> = ({ onBack, onSwitchAccount }) => (
-  <main className="min-h-screen flex items-center justify-center px-4 py-10 bg-slate-50">
+  <main className="min-h-dvh flex items-center justify-center px-4 py-10 bg-slate-50">
     <StateCard
       icon={<ShieldAlert className="w-7 h-7 text-slate-400" />}
       title={PARTNER_PORTAL_REJECTED_TITLE}
@@ -628,19 +702,20 @@ export const PartnerPortalRejected: React.FC<{
       >
         Back to app
       </button>
+      {/* Direct Sign In: opens the partner login form for an existing account. */}
       <button
         type="button"
         onClick={() => onSwitchAccount?.()}
         className="mt-3 w-full text-sm font-bold text-slate-500 hover:text-slate-800 cursor-pointer"
       >
-        Sign in with a different account
+        Sign In
       </button>
     </StateCard>
   </main>
 );
 
 export const PartnerPortalInactive: React.FC<{ onBack?: () => void }> = ({ onBack }) => (
-  <main className="min-h-screen flex items-center justify-center px-4 py-10 bg-slate-50">
+  <main className="min-h-dvh flex items-center justify-center px-4 py-10 bg-slate-50">
     <StateCard
       icon={<ShieldAlert className="w-7 h-7 text-slate-400" />}
       title={GROWTH_PARTNER_INACTIVE_TITLE}
@@ -663,7 +738,7 @@ export const PartnerPortalFailure: React.FC<{
   actionLabel: string;
   onAction?: () => void;
 }> = ({ title, body, actionLabel, onAction }) => (
-  <main className="min-h-screen flex items-center justify-center px-4 py-10 bg-slate-50">
+  <main className="min-h-dvh flex items-center justify-center px-4 py-10 bg-slate-50">
     <StateCard icon={<AlertCircle className="w-7 h-7 text-rose-500" />} title={title} body={body}>
       <button
         type="button"
@@ -676,7 +751,332 @@ export const PartnerPortalFailure: React.FC<{
   </main>
 );
 
-type PartnerPortalMode = 'login' | 'signup' | 'forgot' | 'set-password';
+type PartnerPortalMode = 'login' | 'signup' | 'apply' | 'forgot' | 'set-password';
+
+/** Title of the screen a successful submission lands on (spec copy). */
+export const PARTNER_APPLICATION_PENDING_TITLE = 'Application submitted';
+export const PARTNER_APPLICATION_PENDING_BODY =
+  'Your application was saved. Continue to your partner dashboard.';
+
+/**
+ * The signed-in "Become a Growth Partner" application form.
+ *
+ * What changed (the "Application failed. Please try again." report):
+ *   • every field is validated BEFORE the request, with the same rules the
+ *     database enforces — a 10-digit phone, a 12-digit Aadhaar number, a real
+ *     PAN/Passport format — so the user is told "Invalid Aadhaar number"
+ *     instead of a whole-form failure;
+ *   • the submit button is disabled and shows a spinner while the request is
+ *     pending, and every field is disabled with it, which makes a double
+ *     submission impossible (the backend refuses duplicates too);
+ *   • the server's answer is classified, so the alert says "You have already
+ *     submitted an application", "Network error…" or "Your session expired…"
+ *     with a sign-in action — never a generic failure;
+ *   • the typed values survive a failed submit: nothing is cleared, only the
+ *     offending field is marked.
+ */
+export const PartnerApplicationForm: React.FC<{
+  busy: boolean;
+  /** Form-level message (server/network/session failure). */
+  error?: string;
+  /** Field-level messages from the last attempt. */
+  fieldErrors?: PartnerApplicationFieldErrors;
+  /** True when the last failure means the session is gone. */
+  needsSignIn?: boolean;
+  accentHex?: string;
+  logoSrc?: string;
+  onSubmit: (input: { fullName: string; phone: string; kycDocumentType: string; kycDocumentReference: string }) => void;
+  onBack: () => void;
+  /** Sign in again (offered when `needsSignIn`). */
+  onSignIn: () => void;
+}> = ({
+  busy,
+  error = '',
+  fieldErrors: externalFieldErrors,
+  needsSignIn = false,
+  accentHex = '#C20E5A',
+  logoSrc,
+  onSubmit,
+  onBack,
+  onSignIn,
+}) => {
+  const [fullName, setFullName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [kycDocumentType, setKycDocumentType] = useState('');
+  const [kycDocumentReference, setKycDocumentReference] = useState('');
+  // Re-validate on every keystroke only AFTER an attempt, so a pristine form
+  // never shows errors while the user is still typing.
+  const [submitted, setSubmitted] = useState(false);
+  const [localErrors, setLocalErrors] = useState<PartnerApplicationFieldErrors>({});
+
+  const spec = kycDocumentSpec(kycDocumentType);
+
+  // Merge external (server) field errors with local validation errors.
+  // Server errors take precedence so the user sees exactly what the backend rejected.
+  const fieldErrors: PartnerApplicationFieldErrors = {
+    ...localErrors,
+    ...(externalFieldErrors ?? {}),
+  };
+
+  const clearFieldError = (field: keyof PartnerApplicationFieldErrors) => {
+    setLocalErrors((previous) => {
+      if (!previous[field]) return previous;
+      const next = { ...previous };
+      delete next[field];
+      return next;
+    });
+  };
+
+  const handleSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    // The guard that makes a double submission impossible even if the disabled
+    // button is somehow activated (double-click, Enter keypress, autofill).
+    if (busy) return;
+    setSubmitted(true);
+    // The submitted form controls are the source of truth: browser autofill can
+    // fill the DOM without dispatching a React change event.
+    const form = new FormData(event.currentTarget as HTMLFormElement);
+    const values = {
+      fullName: String(form.get('partner-apply-name') ?? fullName),
+      phone: String(form.get('partner-apply-phone') ?? phone),
+      kycDocumentType: String(form.get('partner-apply-kyc-type') ?? kycDocumentType),
+      kycDocumentReference: String(form.get('partner-apply-kyc-reference') ?? kycDocumentReference),
+    };
+    setFullName(values.fullName);
+    setPhone(values.phone);
+    setKycDocumentType(values.kycDocumentType);
+    setKycDocumentReference(values.kycDocumentReference);
+
+    const validated = validatePartnerApplication(values);
+    setLocalErrors(validated.errors);
+    if (!validated.ok) return;
+    onSubmit({
+      fullName: values.fullName,
+      phone: values.phone,
+      kycDocumentType: values.kycDocumentType,
+      kycDocumentReference: values.kycDocumentReference,
+    });
+  };
+
+  // Live re-validation after the first attempt.
+  const revalidate = (next: {
+    fullName?: string;
+    phone?: string;
+    kycDocumentType?: string;
+    kycDocumentReference?: string;
+  }) => {
+    if (!submitted) return;
+    const result = validatePartnerApplication({
+      fullName: next.fullName ?? fullName,
+      phone: next.phone ?? phone,
+      kycDocumentType: next.kycDocumentType ?? kycDocumentType,
+      kycDocumentReference: next.kycDocumentReference ?? kycDocumentReference,
+    });
+    setLocalErrors(result.errors);
+  };
+
+  const inputClass = (invalid?: string) =>
+    `mt-1.5 w-full rounded-xl border bg-white px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition-colors focus:border-slate-500 disabled:opacity-60 ${
+      invalid ? 'border-rose-400' : 'border-slate-200'
+    }`;
+
+  return (
+    <main className="min-h-dvh flex items-center justify-center px-4 py-10 bg-slate-50">
+      <form
+        className="max-w-md w-full bg-white rounded-3xl border border-slate-200 shadow-sm p-6 sm:p-8 space-y-4"
+        aria-busy={busy || undefined}
+        onSubmit={handleSubmit}
+      >
+        <PartnerBrandMark logoSrc={logoSrc} />
+        <h1 className="text-2xl font-bold text-slate-900">Become a Growth Partner</h1>
+        <p className="text-sm text-slate-600">
+          Use your current account to submit a Growth Partner application. Your dashboard opens after submission.
+        </p>
+
+        <Field
+          id="partner-apply-name"
+          label="Full name"
+          value={fullName}
+          onChange={(value) => {
+            setFullName(value);
+            clearFieldError('fullName');
+            revalidate({ fullName: value });
+          }}
+          disabled={busy}
+          error={fieldErrors.fullName}
+          autoComplete="name"
+        />
+
+        <Field
+          id="partner-apply-phone"
+          label="Phone (optional)"
+          value={phone}
+          onChange={(value) => {
+            setPhone(value);
+            clearFieldError('phone');
+            revalidate({ phone: value });
+          }}
+          disabled={busy}
+          error={fieldErrors.phone}
+          autoComplete="tel"
+          placeholder="9876543210"
+        />
+
+        <div>
+          <label htmlFor="partner-apply-kyc-type" className="block text-sm font-bold text-slate-800">
+            KYC document type
+          </label>
+          <select
+            id="partner-apply-kyc-type"
+            name="partner-apply-kyc-type"
+            value={kycDocumentType}
+            onChange={(event) => {
+              const value = event.target.value;
+              const nextRef = restrictKycReferenceInput(value, kycDocumentReference);
+              setKycDocumentType(value);
+              setKycDocumentReference(nextRef);
+              clearFieldError('kycDocumentType');
+              revalidate({ kycDocumentType: value, kycDocumentReference: nextRef });
+            }}
+            disabled={busy}
+            aria-invalid={fieldErrors.kycDocumentType ? true : undefined}
+            aria-describedby={fieldErrors.kycDocumentType ? 'partner-apply-kyc-type-error' : undefined}
+            className={inputClass(fieldErrors.kycDocumentType)}
+          >
+            <option value="">Select document</option>
+            {KYC_DOCUMENT_TYPES.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+          {fieldErrors.kycDocumentType ? (
+            <p id="partner-apply-kyc-type-error" role="alert" className="mt-1.5 text-xs font-semibold text-rose-600">
+              {fieldErrors.kycDocumentType}
+            </p>
+          ) : null}
+        </div>
+
+        <Field
+          id="partner-apply-kyc-reference"
+          label="KYC reference number"
+          value={kycDocumentReference}
+          inputMode={spec?.inputMode}
+          maxLength={spec?.maxLength}
+          onChange={(value) => {
+            const nextValue = restrictKycReferenceInput(kycDocumentType, value);
+            setKycDocumentReference(nextValue);
+            clearFieldError('kycDocumentReference');
+            revalidate({ kycDocumentReference: nextValue });
+          }}
+          disabled={busy}
+          error={fieldErrors.kycDocumentReference}
+          placeholder={spec ? spec.placeholder : 'Reference only; do not upload a document here'}
+        />
+        {spec && !fieldErrors.kycDocumentReference ? (
+          <p className="-mt-2 text-xs text-slate-500">
+            {spec.hint}
+            {spec.value === 'aadhaar' && kycDocumentReference.trim()
+              ? ` (${normalizeKycReference('aadhaar', kycDocumentReference).length}/12 digits)`
+              : ''}
+          </p>
+        ) : null}
+
+        {error ? (
+          <div role="alert" className="space-y-2">
+            <FormAlert tone="error">{error}</FormAlert>
+            {needsSignIn ? (
+              <button
+                type="button"
+                onClick={onSignIn}
+                disabled={busy}
+                className="w-full py-2.5 rounded-xl text-sm font-bold cursor-pointer bg-slate-900 text-white transition-opacity hover:opacity-90 disabled:opacity-60"
+              >
+                Sign in
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        <button
+          type="submit"
+          disabled={busy}
+          aria-disabled={busy || undefined}
+          className="w-full py-3 rounded-xl text-white text-sm font-bold cursor-pointer transition-opacity hover:opacity-90 disabled:opacity-60 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2"
+          style={{ backgroundColor: accentHex }}
+        >
+          {busy ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+              Submitting…
+            </>
+          ) : (
+            'Submit application'
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={onBack}
+          disabled={busy}
+          className="w-full text-sm font-bold text-slate-500 hover:text-slate-800 cursor-pointer disabled:opacity-60"
+        >
+          Back
+        </button>
+      </form>
+    </main>
+  );
+};
+
+/**
+ * Shown immediately after a successful submission: the application exists and
+ * is waiting for review. It is a real state of the record (status `pending`),
+ * not a local promise — the "Check status" action re-reads it from the backend.
+ */
+export const PartnerApplicationPending: React.FC<{
+  submittedAt?: string | null;
+  busy?: boolean;
+  onCheckStatus?: () => void;
+  onBack?: () => void;
+}> = ({ submittedAt, busy = false, onCheckStatus, onBack }) => {
+  const submittedLabel = (() => {
+    if (!submittedAt) return '';
+    const parsed = new Date(submittedAt);
+    return Number.isNaN(parsed.getTime()) ? '' : parsed.toLocaleString();
+  })();
+  return (
+    <main className="min-h-dvh flex items-center justify-center px-4 py-10 bg-slate-50">
+      <StateCard
+        icon={<Hourglass className="w-7 h-7 text-slate-400" />}
+        title={PARTNER_APPLICATION_PENDING_TITLE}
+        body={PARTNER_APPLICATION_PENDING_BODY}
+      >
+        {submittedLabel ? (
+          <p className="mt-3 text-xs text-slate-500" data-testid="partner-application-submitted">
+            Submitted {submittedLabel}
+          </p>
+        ) : null}
+        <button
+          type="button"
+          onClick={() => onCheckStatus?.()}
+          disabled={busy}
+          className="mt-6 w-full py-3 rounded-xl text-sm font-bold cursor-pointer bg-slate-900 text-white transition-opacity hover:opacity-90 disabled:opacity-60"
+        >
+          <span className="inline-flex items-center gap-2">
+            {busy ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <RefreshCw className="w-4 h-4" />}
+            Check application status
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={onBack}
+          className="mt-3 w-full py-3 rounded-xl text-sm font-bold cursor-pointer bg-slate-100 text-slate-800 transition-opacity hover:opacity-90"
+        >
+          Back to app
+        </button>
+      </StateCard>
+    </main>
+  );
+};
 
 function viewerFromSessionUser(user: { id?: unknown; email?: unknown; app_metadata?: unknown } | null | undefined): GrowthPartnerViewer | null {
   if (!user?.id) return null;
@@ -697,7 +1097,8 @@ export const PartnerPortalLogin: React.FC<{
   client?: PartnerPortalAuthClient;
   /** Injectable logo (defaults to the platform logo). */
   logoSrc?: string;
-}> = ({ user, navigate, onBack, accentHex = '#C20E5A', client, logoSrc }) => {
+  onLogout?: () => void;
+}> = ({ user, navigate, onBack, accentHex = '#C20E5A', client, logoSrc, onLogout }) => {
   const sb = useMemo(
     () => client ?? (supabase as unknown as PartnerPortalAuthClient),
     [client]
@@ -716,6 +1117,10 @@ export const PartnerPortalLogin: React.FC<{
   );
   const [partnerRow, setPartnerRow] = useState<GrowthPartner | null>(null);
   const [loadError, setLoadError] = useState<unknown>(null);
+  // Kept separate from `loadError`: a failed self-enrollment is NOT a failed
+  // verification (the row read already answered), so it must not blank the
+  // page with the generic error card.
+  const [enrollmentError, setEnrollmentError] = useState<unknown>(null);
   // The caller's own application, so "under review" and "not approved" are
   // distinct screens from "you never applied". Admin review queue follows.
   const [application, setApplication] = useState<GrowthPartnerApplicationRow | null>(null);
@@ -738,6 +1143,9 @@ export const PartnerPortalLogin: React.FC<{
   const [formError, setFormError] = useState('');
   const [busy, setBusy] = useState(false);
   const [signupSuccess, setSignupSuccess] = useState('');
+
+  const [applicationFieldErrors, setApplicationFieldErrors] = useState<PartnerApplicationFieldErrors>({});
+  const [applicationNeedsSignIn, setApplicationNeedsSignIn] = useState(false);
 
   // Forgot-password state.
   const [forgotEmail, setForgotEmail] = useState<string>(() => readRememberedPartnerEmail());
@@ -820,9 +1228,10 @@ export const PartnerPortalLogin: React.FC<{
     let cancelled = false;
     setVerifying(true);
     setLoadError(null);
+    setEnrollmentError(null);
     (async () => {
       try {
-        const row = await readPartnerRow();
+        let row = await readPartnerRow();
         if (cancelled) return;
         setPartnerRow(row);
         setLoadError(null);
@@ -833,7 +1242,17 @@ export const PartnerPortalLogin: React.FC<{
           // approved" from "never applied". A failed lookup is never an
           // access grant, so it falls back to the unauthorized card.
           const own = (await readApplicationRow().catch(() => null)) as GrowthPartnerApplicationRow | null;
-          if (!cancelled) setApplication(own);
+          if ((!client || client.ensurePartnerRow) && (own?.status === 'pending' || own?.status === 'approved' || (!own && client?.ensurePartnerRow))) {
+            try {
+              await (client?.ensurePartnerRow ?? ensureMyGrowthPartner)();
+            } catch (error) {
+              if (!cancelled) { setEnrollmentError(error); setApplication(own); }
+              return;
+            }
+            row = await readPartnerRow();
+            if (!row) throw new Error('Could not finish partner dashboard setup. Please retry.');
+            if (!cancelled) { setPartnerRow(row); setApplication(null); }
+          } else if (!cancelled) setApplication(own);
         }
       } catch (error) {
         if (cancelled) return;
@@ -915,6 +1334,8 @@ export const PartnerPortalLogin: React.FC<{
   const clearSession = async () => {
     await signOutGrowthPartner(sb);
     clearAuthSessionLifetime();
+    clearAllLocalUserState();
+    onLogout?.();
     setSessionUser(null);
     setPartnerRow(null);
     setApplication(null);
@@ -924,12 +1345,56 @@ export const PartnerPortalLogin: React.FC<{
     setMode('login');
   };
 
+  /**
+   * The DIRECT Login / Sign In flow for visitors who already have a Growth
+   * Partner account but are currently denied (signed in with a non-partner
+   * account, or holding a stale session). It signs the current session out,
+   * opens the partner login form immediately and — when this card is shown
+   * on a protected URL rather than the login route itself — redirects to the
+   * dedicated login page (`/partner/login`).
+   */
+  const handleDirectSignIn = async () => {
+    await clearSession();
+    if (typeof window !== 'undefined') {
+      const path = window.location?.pathname || '';
+      if (!isPartnerLoginPath(path) && !isGrowthPartnerLoginPath(path)) {
+        navigate?.(PARTNER_LOGIN_PATH);
+      }
+    }
+  };
+
+  // If the visitor navigated with ?switch=1 or ?signout=1, auto-clear stale non-partner session
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const search = window.location?.search || '';
+      const params = new URLSearchParams(search);
+      if (
+        params.get('switch') === '1' ||
+        params.get('switch') === 'true' ||
+        params.get('signout') === '1' ||
+        params.get('logout') === '1'
+      ) {
+        void clearSession();
+      }
+    } catch {}
+  }, []);
+
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
     if (busy) return;
+    // The submitted form controls are the source of truth, not component
+    // state: browser autofill can fill the DOM without dispatching React
+    // change events, which would otherwise sign in with a stale password.
+    const form = new FormData(event.currentTarget as HTMLFormElement);
+    const submittedEmail = String(form.get('partner-login-email') ?? email);
+    const submittedPassword = String(form.get('partner-login-password') ?? password);
+    setEmail(submittedEmail);
+    setPassword(submittedPassword);
+    logPasswordLengths('partner-portal:login', password, submittedPassword);
     const errors: { email?: string; password?: string } = {};
-    if (!EMAIL_RE.test(email.trim())) errors.email = 'Enter a valid email address.';
-    if (!password) errors.password = 'Enter your password.';
+    if (!EMAIL_RE.test(submittedEmail.trim())) errors.email = 'Enter a valid email address.';
+    if (!submittedPassword) errors.password = 'Enter your password.';
     setFieldErrors(errors);
     if (errors.email || errors.password) return;
     setBusy(true);
@@ -938,9 +1403,9 @@ export const PartnerPortalLogin: React.FC<{
     // credentials are submitted; a failed attempt reverts the choice so an
     // existing remembered session is never destroyed.
     const revertLifetime = beginPartnerSessionLifetime(rememberMe);
-    void signInGrowthPartner(sb, { email, password }).then(
+    void signInGrowthPartner(sb, { email: submittedEmail, password: submittedPassword }).then(
       (viewer) => {
-        writeRememberedPartnerEmail(email.trim(), rememberMe);
+        writeRememberedPartnerEmail(submittedEmail.trim(), rememberMe);
         finishPartnerSessionLifetime(rememberMe);
         setSessionUser(viewer);
       },
@@ -956,12 +1421,18 @@ export const PartnerPortalLogin: React.FC<{
     if (forgotBusy) return;
     setForgotError('');
     setForgotSuccess('');
-    if (!EMAIL_RE.test(forgotEmail.trim())) {
+    // The submitted form controls are the source of truth, not component
+    // state: browser autofill can fill the DOM without dispatching React
+    // change events.
+    const form = new FormData(event.currentTarget as HTMLFormElement);
+    const submittedEmail = String(form.get('partner-forgot-email') ?? forgotEmail);
+    setForgotEmail(submittedEmail);
+    if (!EMAIL_RE.test(submittedEmail.trim())) {
       setForgotError('Enter a valid email address.');
       return;
     }
     setForgotBusy(true);
-    void sendPartnerPasswordReset(sb, forgotEmail.trim()).then(
+    void sendPartnerPasswordReset(sb, submittedEmail.trim()).then(
       () => setForgotSuccess(PARTNER_RESET_REQUESTED_MESSAGE),
       (error: Error) => setForgotError(safePartnerErrorMessage(error, 'Password reset failed. Please try again.'))
     ).finally(() => setForgotBusy(false));
@@ -972,13 +1443,21 @@ export const PartnerPortalLogin: React.FC<{
     if (resetBusy) return;
     setResetError('');
     setResetSuccess('');
-    const check = validatePartnerNewPassword(newPassword, newPasswordConfirm);
+    // The submitted form controls are the source of truth: validate exactly
+    // what the user sees, then send exactly what was validated.
+    const form = new FormData(event.currentTarget as HTMLFormElement);
+    const submittedPassword = String(form.get('partner-new-password') ?? newPassword);
+    const submittedConfirm = String(form.get('partner-confirm-password') ?? newPasswordConfirm);
+    setNewPassword(submittedPassword);
+    setNewPasswordConfirm(submittedConfirm);
+    logPasswordLengths('partner-portal:set-password', newPassword, submittedPassword);
+    const check = validatePartnerNewPassword(submittedPassword, submittedConfirm);
     if (check.ok === false) {
       setResetError(check.message);
       return;
     }
     setResetBusy(true);
-    void completePartnerPasswordReset(sb, newPassword).then(
+    void completePartnerPasswordReset(sb, submittedPassword).then(
       () => {
         setResetSuccess(PARTNER_PASSWORD_UPDATED_MESSAGE);
         // The recovery session is already live; let the role verification (or
@@ -999,14 +1478,16 @@ export const PartnerPortalLogin: React.FC<{
     kycDocumentType: string;
     kycDocumentReference: string;
   }) => {
-    if (
-      !input.fullName.trim() ||
-      !EMAIL_RE.test(input.email.trim()) ||
-      input.password.length < 8 ||
-      !input.kycDocumentType ||
-      !input.kycDocumentReference.trim()
-    ) {
-      setFormError('Enter your name, valid email, 8+ character password, and KYC details.');
+    const errors = validateGrowthPartnerSignupInput(input);
+    if (Object.keys(errors).length > 0) {
+      const specificError =
+        errors.fullName ||
+        errors.email ||
+        errors.password ||
+        errors.kycDocumentType ||
+        errors.kycDocumentReference ||
+        'Please check the form for errors.';
+      setFormError(specificError);
       return;
     }
     setBusy(true);
@@ -1014,15 +1495,91 @@ export const PartnerPortalLogin: React.FC<{
     setSignupSuccess('');
     void signUpGrowthPartner(sb, input).then(
       (result) => {
+        if (result.viewer) {
+          setSessionUser(result.viewer);
+          setAttempt((value) => value + 1);
+        }
+        if (result.applicationError) {
+          // The account was created and the visitor is signed in, so switch to
+          // the signed-in application view and surface the exact field/reason.
+          setMode('apply');
+          setFormError(`Account created, but your application was not submitted. ${result.applicationError.message}`);
+          if (result.applicationError.kind === 'validation' && result.applicationError.field) {
+            setApplicationFieldErrors({ [result.applicationError.field]: result.applicationError.message });
+          }
+          return;
+        }
         setSignupSuccess(
           result.confirmed
-            ? 'Application submitted. We will review it and email you after approval.'
+            ? 'Application submitted. Opening your partner dashboard…'
             : 'Account created. Verify your email, then return here to sign in and submit your application.'
         );
       },
       (error: Error) => setFormError(safePartnerErrorMessage(error, 'Signup failed. Please try again.'))
     ).finally(() => setBusy(false));
   };
+
+  /**
+   * Submit the signed-in application.
+   *
+   * The failure path is the fix for the reported bug: instead of replacing
+   * every error with "Application failed. Please try again.", the thrown value
+   * is classified and rendered as the message the user can act on — with a
+   * sign-in action for an expired session, a field marker for a validation
+   * refusal, and the pending screen for a duplicate that turns out to be an
+   * application this account already has.
+   */
+  const handleExistingUserApplication = (input: { fullName: string; phone: string; kycDocumentType: string; kycDocumentReference: string }) => {
+    if (busy) return;
+    setBusy(true);
+    setFormError('');
+    setApplicationFieldErrors({});
+    setApplicationNeedsSignIn(false);
+    void submitGrowthPartnerApplication(
+      sb,
+      input,
+      // The duplicate pre-check reads the caller's OWN application row through
+      // the same source the gate used, so a stale screen cannot submit twice.
+      { fetchApplicationRow: readApplicationRow }
+    ).then(
+      (result) => {
+        setApplication({
+          id: result.id ?? 'submitted',
+          status: result.status || 'pending',
+          kyc_status: result.kycStatus ?? 'submitted',
+          created_at: result.createdAt ?? new Date().toISOString(),
+        });
+        setVerifying(true);
+        setMode('login');
+        setAttempt((value) => value + 1);
+      },
+      (error: unknown) => {
+        const failure = toPartnerApplicationError(error);
+        // For validation errors, prefer the original server message for the field
+        // so the user sees the exact reason (e.g., "Invalid Aadhaar number...")
+        // instead of a generic fallback. Only show form-level error for non-validation
+        // failures (session, network, schema, etc.) or when no specific field is identified.
+        if (failure.kind === 'validation' && failure.field) {
+          setApplicationFieldErrors({ [failure.field]: failure.message });
+          // Don't set a generic form error for validation failures — the inline
+          // field error is more actionable. Only set formError for non-field errors.
+        } else {
+          setFormError(failure.message);
+        }
+        setApplicationNeedsSignIn(failure.kind === 'session');
+      }
+    ).finally(() => setBusy(false));
+  };
+
+  // A project that never had the Growth Partner migrations applied answers
+  // PGRST202 for the gate read: say exactly that (with the setup pointer)
+  // instead of "Please try again", which can never succeed.
+  const schemaMissing = isMissingPartnerSchemaError(loadError) || isMissingPartnerSchemaError(enrollmentError);
+  const enrollmentNotice = enrollmentError
+    ? isMissingPartnerSchemaError(enrollmentError)
+      ? GROWTH_PARTNER_SCHEMA_MISSING_MESSAGE
+      : 'Self-enrollment could not run for this account. Use "Become a Growth Partner" to submit your details.'
+    : null;
 
   // ---------------------------------------------------------------------
   // Render
@@ -1053,6 +1610,34 @@ export const PartnerPortalLogin: React.FC<{
   }
 
   if (state === 'loading' || state === 'granted') return <PartnerPortalVerifying logoSrc={logoSrc} />;
+
+  if (state === 'unauthorized' && mode === 'apply') {
+    return (
+      <PartnerApplicationForm
+        busy={busy}
+        error={formError}
+        fieldErrors={applicationFieldErrors}
+        needsSignIn={applicationNeedsSignIn}
+        accentHex={accentHex}
+        logoSrc={logoSrc}
+        onSubmit={handleExistingUserApplication}
+        onBack={() => {
+          setMode('login');
+          setFormError('');
+          setApplicationFieldErrors({});
+          setApplicationNeedsSignIn(false);
+        }}
+        onSignIn={() => {
+            setMode('login');
+          setFormError('');
+          setApplicationFieldErrors({});
+          setApplicationNeedsSignIn(false);
+          setSessionUser(null);
+          setAttempt((value) => value + 1);
+        }}
+      />
+    );
+  }
 
   if (state === 'signed-out' && mode === 'signup') {
     return (
@@ -1125,19 +1710,17 @@ export const PartnerPortalLogin: React.FC<{
     );
   }
 
-  if (state === 'pending-review') {
-    return (
-      <PartnerPortalPendingReview
-        submittedAt={application?.created_at ?? null}
-        onBack={onBack}
-        onCheckAgain={() => setAttempt((value) => value + 1)}
-        onSwitchAccount={() => void clearSession()}
-      />
-    );
-  }
-
   if (state === 'rejected') {
     return <PartnerPortalRejected onBack={onBack} onSwitchAccount={() => void clearSession()} />;
+  }
+
+  if (state === 'pending') {
+    return <PartnerPortalPendingReview
+      submittedAt={application?.created_at}
+      onBack={onBack}
+      onCheckAgain={() => setAttempt((value) => value + 1)}
+      onSwitchAccount={() => void clearSession()}
+    />;
   }
 
   if (state === 'unauthorized') {
@@ -1154,7 +1737,12 @@ export const PartnerPortalLogin: React.FC<{
             />
           </div>
         ) : null}
-        <PartnerPortalUnauthorized onBack={onBack} onSwitchAccount={() => void clearSession()} />
+        <PartnerPortalUnauthorized
+          onBack={onBack}
+          onSignIn={() => void handleDirectSignIn()}
+          onApply={() => { setMode('apply'); setFormError(''); }}
+          notice={enrollmentNotice}
+        />
       </>
     );
   }
@@ -1175,7 +1763,7 @@ export const PartnerPortalLogin: React.FC<{
   return (
     <PartnerPortalFailure
       title={PARTNER_PORTAL_ERROR_TITLE}
-      body={PARTNER_PORTAL_ERROR_BODY}
+      body={schemaMissing ? GROWTH_PARTNER_SCHEMA_MISSING_MESSAGE : PARTNER_PORTAL_ERROR_BODY}
       actionLabel="Retry"
       onAction={() => setAttempt((value) => value + 1)}
     />

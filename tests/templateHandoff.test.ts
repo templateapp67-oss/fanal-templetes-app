@@ -16,6 +16,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { PGlite } from '@electric-sql/pglite';
@@ -462,7 +463,7 @@ test('handoff routes parse per the existing router conventions', () => {
   assert.equal(isTemplateHandoffPath('/onboarding/login'), false);
   assert.equal(isTemplateHandoffPath('/onboarding'), false);
   // Overlap is real: the App must match the handoff BEFORE the onboarding app.
-  assert.equal(isOnboardingPath('/onboarding/handoff'), true);
+  assert.equal(isOnboardingPath('/onboarding/handoff'), false, 'handoff is its own explicit route, not the onboarding wizard');
   assert.deepEqual(matchTemplateHandoffQuery('?token=abc&state=xyz'), { token: 'abc', state: 'xyz' });
   assert.deepEqual(matchTemplateHandoffQuery(''), { token: '', state: '' });
   // Identity-ish params are ignored entirely — never trusted, never returned.
@@ -501,7 +502,7 @@ test('the token is stripped from the URL after successful processing', () => {
   // The component applies this via replaceState (never lingering in history).
   const src = readFileSync(new URL('../src/components/TemplateHandoffPage.tsx', import.meta.url), 'utf8');
   assert.match(src, /history\.replaceState/);
-  assert.match(src, /replaceState\(\{\}, '', '\/'\)/);
+  assert.match(src, /history\.replaceState\(\{\}, '', '\/onboarding\/website'\)/);
 });
 
 test('base URLs come from env with a same-origin default and strict validation', () => {
@@ -720,8 +721,8 @@ test('the handoff container first-paints its verifying state', () => {
 
 test('the App renders the handoff page before the onboarding surface', () => {
   const src = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  const handoffBranch = src.indexOf('return <TemplateHandoffPage');
-  const onboardingBranch = src.indexOf('return <OnboardingApp');
+  const handoffBranch = src.indexOf('<TemplateHandoffPage');
+  const onboardingBranch = src.indexOf('<OnboardingApp');
   const customerBranch = src.indexOf('if (isCustomerApp)');
   assert.ok(handoffBranch >= 0 && onboardingBranch >= 0 && customerBranch >= 0);
   assert.ok(handoffBranch < onboardingBranch, 'handoff must win over the /onboarding prefix branch');
@@ -756,15 +757,15 @@ test('CORS stays restricted: no wildcard origin on authenticated endpoints', () 
 function browserSources(): string[] {
   const files: string[] = [];
   const walk = (dir: string) => {
-    for (const entry of readdirSync(new URL(dir, import.meta.url))) {
+    for (const entry of readdirSync(dir)) {
       if (entry.endsWith('.ts') || entry.endsWith('.tsx')) files.push(join(dir, entry));
     }
   };
-  const root = new URL('../src/onboarding', import.meta.url).pathname;
+  const root = fileURLToPath(new URL('../src/onboarding', import.meta.url));
   walk(root);
   walk(join(root, 'lib'));
   walk(join(root, 'screens'));
-  files.push(new URL('../src/components/TemplateHandoffPage.tsx', import.meta.url).pathname);
+  files.push(fileURLToPath(new URL('../src/components/TemplateHandoffPage.tsx', import.meta.url)));
   return files;
 }
 

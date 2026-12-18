@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { SalonProfile, SalonOffer } from '../types';
+import { copyToClipboard } from '../lib/clipboard';
+import { getSiteUrl } from '../lib/salonStore';
 import { 
   Plus, 
   Edit2, 
@@ -140,25 +142,32 @@ export const OffersManagement: React.FC<OffersManagementProps> = ({
   // Social Sharing State & Action
   const [shareCopied, setShareCopied] = useState(false);
   const handleShareCampaign = async () => {
-    const promoText = `✨ Special Promo Offer from ${profile.businessName || 'our salon'}! ✨\n\n🎁 ${title || 'Special Promotion'}\n🔥 Discount: ${discountValue || 'Limited offer'}\n🎟️ Coupon Code: ${code || 'WELCOME'}\n📅 Validity: ${formatDate(startDate)} - ${formatDate(expiryDate)}\n\nBook your slot now at: ${window.location.origin}`;
+    // Share the canonical public site URL — never the editor's own origin,
+    // which may be an unreachable preview host for customers.
+    const bookingLink = getSiteUrl(profile);
+    const promoText = `✨ Special Promo Offer from ${profile.businessName || 'our salon'}! ✨\n\n🎁 ${title || 'Special Promotion'}\n🔥 Discount: ${discountValue || 'Limited offer'}\n🎟️ Coupon Code: ${code || 'WELCOME'}\n📅 Validity: ${formatDate(startDate)} - ${formatDate(expiryDate)}\n\nBook your slot now at: ${bookingLink}`;
 
     if (navigator.share) {
       try {
         await navigator.share({
           title: title || 'Special Promo Offer',
           text: promoText,
-          url: window.location.origin,
+          url: bookingLink,
         });
       } catch (err) {
         console.log('Share failed or was cancelled, falling back to clipboard:', err);
-        navigator.clipboard.writeText(promoText);
+        const ok = await copyToClipboard(promoText);
+        if (ok) {
+          setShareCopied(true);
+          setTimeout(() => setShareCopied(false), 2000);
+        }
+      }
+    } else {
+      const ok = await copyToClipboard(promoText);
+      if (ok) {
         setShareCopied(true);
         setTimeout(() => setShareCopied(false), 2000);
       }
-    } else {
-      navigator.clipboard.writeText(promoText);
-      setShareCopied(true);
-      setTimeout(() => setShareCopied(false), 2000);
     }
   };
 
@@ -425,7 +434,7 @@ export const OffersManagement: React.FC<OffersManagementProps> = ({
       {/* Pop-up Edit Form Modal */}
       {isFormOpen && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fade-in">
-          <div className="bg-white rounded-2xl border border-slate-200 max-w-4xl w-full max-h-[95vh] overflow-y-auto shadow-2xl p-6 flex flex-col gap-5">
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-4xl w-full max-h-[95dvh] overflow-y-auto shadow-2xl p-6 flex flex-col gap-5">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h4 className="font-display font-black text-lg text-slate-900 flex items-center gap-1.5">
                 <Tag className="w-5 h-5 text-indigo-600" />
@@ -735,8 +744,10 @@ export const OffersManagement: React.FC<OffersManagementProps> = ({
                           <button
                             type="button"
                             className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 rounded-lg text-[10px] font-bold text-slate-700 cursor-pointer transition-colors"
-                            onClick={() => {
-                              navigator.clipboard.writeText(code || 'DRAFT20');
+                            onClick={async () => {
+                              await copyToClipboard(code || 'DRAFT20');
+                              setShareCopied(true);
+                              setTimeout(() => setShareCopied(false), 2000);
                             }}
                           >
                             Copy Code

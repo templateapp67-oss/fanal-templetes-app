@@ -18,6 +18,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { PGlite } from '@electric-sql/pglite';
@@ -74,6 +75,8 @@ import {
   ReferralScreen,
 } from '../src/onboarding/screens/ReferralScreen';
 import {
+  STATUS_SITE_LINK_LABEL,
+  STATUS_SITE_LINK_PENDING_BODY,
   STATUS_VERIFIED_TITLE,
   STATUS_VERIFIED_WAITING_BODY,
   StatusScreen,
@@ -85,7 +88,9 @@ import {
 
 test('onboarding routes resolve per the existing router conventions', () => {
   assert.equal(ONBOARDING_PATH, '/onboarding');
-  assert.deepEqual([...ONBOARDING_SECTIONS], ['login', 'signup', 'forgot-password', 'referral', 'status']);
+  // The guarded Template App setup and the shop-owner wizard are both real
+  // funnel sections.
+  assert.deepEqual([...ONBOARDING_SECTIONS], ['login', 'signup', 'forgot-password', 'referral', 'status', 'website', 'shop']);
   assert.equal(isOnboardingPath('/onboarding'), true);
   assert.equal(isOnboardingPath('/onboarding/referral'), true);
   assert.equal(isOnboardingPath('/onboarding/'), true);
@@ -137,7 +142,8 @@ test('email + signup validation enforces the gateway minimums', () => {
   // PHASE 2 — identity fields the `handle_new_user()` trigger persists.
   assert.match(validateSignup({ ...base, fullName: '   ', password: 'secret1', confirm: 'secret1' }).errors.fullName || '', /full name/i);
   assert.match(validateSignup({ ...base, fullName: 'x'.repeat(121), password: 'secret1', confirm: 'secret1' }).errors.fullName || '', /120 characters/);
-  assert.match(validateSignup({ ...base, phone: '', password: 'secret1', confirm: 'secret1' }).errors.phone || '', /phone number/i);
+  // Phone is optional: an empty field is not an error, a malformed one is.
+  assert.equal(validateSignup({ ...base, phone: '', password: 'secret1', confirm: 'secret1' }).errors.phone, undefined);
   assert.match(validateSignup({ ...base, phone: '12345', password: 'secret1', confirm: 'secret1' }).errors.phone || '', /valid phone/);
   assert.equal(validateSignup({ ...base, phone: '9845077654', password: 'secret1', confirm: 'secret1' }).ok, true);
   assert.equal(validateSignup({ ...base, phone: '+91 (98450) 77-654', password: 'secret1', confirm: 'secret1' }).ok, true);
@@ -202,6 +208,9 @@ test('authenticated users with no referral are routed to the referral step', () 
 });
 
 test('authenticated users with a referral never see the referral screen', () => {
+  // Linked owners return to their verified status / handoff gate. The
+  // property that matters is unchanged: nobody is forced through
+  // referral/login again.
   for (const phase of ['referral_added', 'template_started', 'completed'] as const) {
     const route = (requested: any) => resolveOnboardingRoute({ hasSession: true, phase, requested });
     assert.equal(route('status'), 'status');
@@ -249,13 +258,18 @@ test('auth failures map to safe messages and never leak internals', () => {
   assert.equal(toSafeAuthError(new Error('Invalid login credentials')).code, 'invalid-credentials');
   assert.equal(toSafeAuthError(new Error('Email not confirmed')).code, 'email-not-confirmed');
   assert.equal(toSafeAuthError(new Error('User already registered')).code, 'email-in-use');
+  assert.equal(toSafeAuthError({ code: 'email_exists' }, 'signup').code, 'email-in-use');
+  assert.equal(
+    toSafeAuthError({ error_description: 'User already registered' }, 'signup').message,
+    'An account already exists with this email. Please log in.'
+  );
   assert.equal(toSafeAuthError(new Error('Password should be at least 6 characters')).code, 'validation');
   assert.match(toSafeAuthError(new Error('over request rate limit')).message, /Too many attempts/);
   assert.equal(toSafeAuthError(new Error('Failed to fetch')).code, 'network');
   const leaked = toSafeAuthError(new Error('column "auth"."x" does not exist (42P01)'));
   assert.equal(leaked.code, 'unknown');
   assert.doesNotMatch(leaked.message, /column|42P01/);
-  assert.match(toSafeAuthError(new Error('x'), 'signup').message, /Account creation failed/);
+  assert.match(toSafeAuthError(new Error('x'), 'signup').message, /Account creation could not be completed/);
   assert.match(toSafeAuthError(new Error('x'), 'reset').message, /Password reset failed/);
 });
 
@@ -321,7 +335,7 @@ test('sign up succeeds with valid credentials and flags email confirmation', asy
   assert.deepEqual(calls[0].args[0], {
     email: 'you@example.com',
     password: 'secret1',
-    options: { data: { full_name: 'Uma Rao', phone_number: '+919845077654' } },
+    options: { data: { full_name: 'Uma Rao', phone_number: '+919845077654', phone: '+919845077654', salon_name: '', city: '', referral_code: null } },
   });
 
   // User object without a session means "verify your email", not a login.
@@ -335,8 +349,27 @@ test('sign up succeeds with valid credentials and flags email confirmation', asy
   });
   assert.equal(confirmation.confirmationRequired, true);
 
+  // Supabase may deliberately return an obfuscated user for an existing
+  // address. That must not be shown as an email-verification requirement.
+  const existing = fakeAuth({
+    signUp: ok({ user: { id: 'obfuscated', email: 'taken@example.com', identities: [] }, session: null }),
+  });
+  await assert.rejects(
+    signUpWithEmail({ auth: existing.auth, rpc: async () => ok(null) } as any, {
+      fullName: 'Existing Owner',
+      email: 'taken@example.com',
+      phone: '9845077654',
+      password: 'secret1',
+      confirm: 'secret1',
+    }),
+    /already exists/
+  );
+
   // The attribution capability still travels inside the same metadata object,
   // and the redirect target brings a confirmed account back into the funnel.
+  // `buildSafeSignupMetadata` only carries an opaque 64-hex capability and
+  // always emits the full safe metadata shape (raw codes never ride along).
+  const capability = 'a'.repeat(64);
   const attributed = fakeAuth({ signUp: ok({ user: { id: 'u-3', email: 'a@example.com' }, session: {} }) });
   await signUpWithEmail({ auth: attributed.auth, rpc: async () => ok(null) } as any, {
     fullName: 'A Owner',
@@ -344,12 +377,22 @@ test('sign up succeeds with valid credentials and flags email confirmation', asy
     phone: '9845077654',
     password: 'secret1',
     confirm: 'secret1',
-    attributionToken: 'token-abc',
+    attributionToken: capability,
   });
   assert.deepEqual(lastSignUpArgs(attributed), {
     email: 'a@example.com',
     password: 'secret1',
-    options: { data: { full_name: 'A Owner', phone_number: '9845077654', growth_referral_token: 'token-abc' } },
+    options: {
+      data: {
+        full_name: 'A Owner',
+        salon_name: '',
+        phone: '9845077654',
+        phone_number: '9845077654',
+        city: '',
+        referral_code: null,
+        growth_referral_token: capability,
+      },
+    },
   });
 });
 
@@ -565,11 +608,14 @@ test('sign up renders identity + credentials and nothing business-related', () =
   const html = render(React.createElement(SignupScreen, {}));
   assert.match(html, new RegExp(SIGNUP_TITLE));
   assert.match(html, new RegExp(SIGNUP_SUBTITLE));
-  assert.equal(countInputs(html), 5);
+  // Six fields: the Phase 4 referral code plus the five identity/credential
+  // fields. Still nothing business-related.
+  assert.equal(countInputs(html), 6);
   assert.match(html, /Full name/);
   assert.match(html, /type="email"/);
   assert.match(html, /type="tel"/);
   assert.match(html, /Confirm password/);
+  assert.match(html, /Referral code/);
   assert.match(html, /Log in/);
   assert.doesNotMatch(html, /business|salon|staff|address|GST|payment/i);
 });
@@ -649,10 +695,11 @@ test('the status screen confirms verification and stays read-only without a hand
   assert.match(html, /Partner Anita/);
   assert.match(html, /Sign out/);
   assert.match(html, new RegExp(STATUS_VERIFIED_TITLE));
-  // No handoff handler → no handoff affordance at all: no button, no link to
-  // another deployment, and no hardcoded host anywhere in the markup.
+  // No handoff handler → no handoff affordance. The status surface can still
+  // render partner QR/share widgets, but must never expose an AI Studio
+  // preview host as a public referral destination.
   assert.doesNotMatch(html, /Continue to Template App/);
-  assert.doesNotMatch(html, /vercel\.app|fanal-templetes|https?:\/\//i);
+  assert.doesNotMatch(html, /\.run\.app|accounts\.google\.com/i);
   // The waiting copy only appears when there is no call to action; showing it
   // next to the handoff button would contradict it.
   assert.match(html, new RegExp(STATUS_VERIFIED_WAITING_BODY.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
@@ -666,6 +713,47 @@ test('the status screen confirms verification and stays read-only without a hand
   );
   assert.match(withHandoff, /Continue to Template App/);
   assert.doesNotMatch(withHandoff, /Nothing more to do/);
+});
+
+test('the status screen hands every signed-in owner their website link immediately', () => {
+  // Sign-up complete / sign-in: the owner lands on the status screen and gets
+  // their live URL right there — copyable and openable, for any slug.
+  const siteUrl = 'https://fanal-templetes-app.vercel.app/?site=vijay-kumar';
+  const withLink = render(
+    React.createElement(StatusScreen, {
+      phase: 'completed',
+      completed: true,
+      siteUrl,
+    })
+  );
+  assert.match(withLink, new RegExp(STATUS_SITE_LINK_LABEL.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.ok(withLink.includes(siteUrl), 'the full public URL is rendered');
+  assert.match(withLink, /Copy link/);
+  assert.match(withLink, /Open site/);
+  // The link is a plain share URL — never a tokenised or relative handoff.
+  assert.doesNotMatch(withLink, /token=|state=/);
+
+  // Brand-new owner before business setup: NO site exists yet. Show the honest
+  // pending hint — never a placeholder URL that would break when the real slug
+  // is minted.
+  const pending = render(React.createElement(StatusScreen, { phase: 'referral_added' }));
+  assert.match(pending, new RegExp(STATUS_SITE_LINK_PENDING_BODY.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.doesNotMatch(pending, /\?site=/);
+  assert.doesNotMatch(pending, /Copy link/);
+
+  // Completed owner whose workspace read failed: stay silent rather than
+  // ever showing a broken or placeholder link.
+  const silent = render(React.createElement(StatusScreen, { phase: 'completed', completed: true }));
+  assert.doesNotMatch(silent, /Copy link/);
+  assert.doesNotMatch(silent, /\?site=/);
+  assert.doesNotMatch(silent, new RegExp(STATUS_SITE_LINK_PENDING_BODY.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+
+  // The host resolves the slug with the READ-ONLY workspace RPC (never the
+  // provisioning one) and forwards it to the screen.
+  const app = readFileSync(new URL('../src/onboarding/OnboardingApp.tsx', import.meta.url), 'utf8');
+  assert.match(app, /rpc\('get_my_owner_workspace'\)/);
+  assert.doesNotMatch(app, /rpc\('ensure_owner_workspace'\)/);
+  assert.match(app, /siteUrl=\{siteUrl\}/);
 });
 
 test('boot, error and mock states render instead of blank screens', () => {
@@ -789,17 +877,17 @@ test('the referral owner cannot be altered through frontend-style manipulation',
 // ---------------------------------------------------------------------------
 
 function onboardingSources(): string[] {
-  const root = new URL('../src/onboarding', import.meta.url);
+  const root = fileURLToPath(new URL('../src/onboarding', import.meta.url));
   const files: string[] = [];
   const walk = (dir: string) => {
-    for (const entry of readdirSync(new URL(dir, import.meta.url))) {
+    for (const entry of readdirSync(dir)) {
       const full = join(dir, entry);
       if (entry.endsWith('.ts') || entry.endsWith('.tsx')) files.push(full);
     }
   };
-  walk(root.pathname);
-  walk(join(root.pathname, 'lib'));
-  walk(join(root.pathname, 'screens'));
+  walk(root);
+  walk(join(root, 'lib'));
+  walk(join(root, 'screens'));
   return files;
 }
 

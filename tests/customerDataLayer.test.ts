@@ -258,7 +258,9 @@ test('a salon maps its own columns and leaves the rest blank', () => {
   assert.equal(salon.subdomain, 'glow');
   assert.equal(salon.themeAccentKey, 'rose');
   assert.equal(salon.requireDeposit, true);
-  assert.equal(salon.depositPercentage, 30);
+  // The advance is fixed at 25% (src/lib/advanceDeposit.ts). A legacy row
+  // holding 30 must not be served to the customer or echoed into a save.
+  assert.equal(salon.depositPercentage, 25);
   assert.equal(salon.homeServiceEnabled, true);
   assert.equal(salon.phone, '', 'a column that is absent stays empty rather than gaining a phone number');
   assert.equal(salon.rating.count, 0, 'no reviews yet is not a five-star salon');
@@ -608,7 +610,9 @@ test('the customer app is mounted without disturbing the owner screens', () => {
   // The customer surface must silence the owner’s auto-save engine: a signed-out
   // visitor must never write the default profile over a real salon's row.
   assert.match(app, /if \(isCustomerApp\) return;/);
-  assert.match(app, /isMockSupabase \|\| isPublicSite \|\| isCustomerApp/);
+  // A public salon URL silences it for the whole lookup window too, not only
+  // once the tenant has resolved (`shouldBlockForSiteLookup`).
+  assert.match(app, /isMockSupabase \|\| isPublicSite \|\| shouldBlockForSiteLookup \|\| isCustomerApp/);
   const ownerModal = readFileSync(join(process.cwd(), 'src/components/BookingModal.tsx'), 'utf8');
   assert.equal(ownerModal.includes("from '../mockData'"), false, 'the booking widget must not fall back to a fictional salon');
 });

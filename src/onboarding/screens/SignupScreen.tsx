@@ -1,5 +1,5 @@
 import { toSafeAuthError } from '../lib/flow';
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Field, FormAlert, GatewayShell, SubmitButton, TextLinkButton } from './Shell';
 import {
   resendSignupConfirmation,
@@ -8,6 +8,7 @@ import {
 } from '../lib/auth';
 import { createSingleFlight, validateSignup } from '../lib/flow';
 import { ReferralLinkNotice } from './ReferralLinkNotice';
+import { logPasswordLengths } from '../../lib/authPasswordDiagnostics';
 
 // ============================================================================
 // Sign Up — owner identity (name + phone) + credentials. Supabase Auth creates
@@ -58,16 +59,31 @@ function writePendingConfirmation(email: string): void {
 
 export const SignupScreen: React.FC<{
   client?: OnboardingSupabaseClient;
-  prepareAttribution?: () => Promise<string | undefined>;
+  prepareAttribution?: (referralCode?: string) => Promise<string | undefined>;
+  /** Canonical code captured by the same-origin attribution API. */
+  referralCode?: string;
+  referralState?: 'checking' | 'valid' | 'invalid' | 'none';
   onDone?: () => void;
   onGoLogin?: () => void;
   referralCode?: string;
 }> = ({ client, onDone, onGoLogin, prepareAttribution, referralCode = '' }) => {
+  /** Keeps a shared/edited code available if routing causes a full-page change. */
+  onReferralCodeChange?: (value: string) => void;
+}> = ({ client, onDone, onGoLogin, prepareAttribution, referralCode = '', referralState = 'none', onReferralCodeChange }) => {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
+  // A code arriving from a share URL is only a prefill. It must remain editable
+  // so an owner can correct a stale/invalid code or remove it and sign up normally.
+  const [referralInput, setReferralInput] = useState(referralCode);
+  const [referralDirty, setReferralDirty] = useState(false);
+  const displayedReferralState = referralDirty ? 'none' : referralState;
+  useEffect(() => {
+    // Sync a code captured after boot without overwriting a value the owner typed.
+    if (!referralDirty) setReferralInput(referralCode);
+  }, [referralCode, referralDirty]);
   const [busy, setBusy] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<{
     fullName?: string;
@@ -108,7 +124,7 @@ export const SignupScreen: React.FC<{
       >
         <div className="space-y-4">
           <FormAlert tone="success">
-            Account created for {confirmationSent}. Verify your email to continue.
+            Verify your email to continue with {confirmationSent}. If your account is already verified, log in.
           </FormAlert>
           {resendNotice && (
             <FormAlert tone={resendNotice.tone}>{resendNotice.text}</FormAlert>
@@ -138,11 +154,51 @@ export const SignupScreen: React.FC<{
       }
     >
       <ReferralLinkNotice code={referralCode} context="signup" />
+      {displayedReferralState === 'checking' && <FormAlert tone="success">Checking referral code…</FormAlert>}
+      {displayedReferralState === 'valid' && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-sm font-semibold text-emerald-800">
+          ✓ Referral code applied: <span className="font-mono">{referralCode}</span>
+        </div>
+      )}
+      {displayedReferralState === 'invalid' && (
+        <FormAlert tone="error">This referral code is unavailable. Update or remove it to continue.</FormAlert>
+      )}
+      {
+        <Field
+          id="onboarding-signup-referral-code"
+          label="Referral code"
+          value={referralInput}
+          autoComplete="off"
+          disabled={busy}
+          onChange={(value) => {
+            setReferralDirty(true);
+            setReferralInput(value);
+            onReferralCodeChange?.(value);
+          }}
+        />
+      }
       <form
         className="space-y-4"
         onSubmit={(event) => {
           event.preventDefault();
-          const validation = validateSignup({ fullName, email, phone, password, confirm });
+          // Password managers can fill the DOM after React's last change event.
+          // Read the submitted controls, rather than only component state, so a
+          // visibly filled password can never be validated as an empty one.
+          const form = new FormData(event.currentTarget);
+          const submitted = {
+            fullName: String(form.get('onboarding-signup-full-name') ?? ''),
+            email: String(form.get('onboarding-signup-email') ?? ''),
+            phone: String(form.get('onboarding-signup-phone') ?? ''),
+            password: String(form.get('onboarding-signup-password') ?? ''),
+            confirm: String(form.get('onboarding-signup-confirm') ?? ''),
+          };
+          setFullName(submitted.fullName);
+          setEmail(submitted.email);
+          setPhone(submitted.phone);
+          setPassword(submitted.password);
+          setConfirm(submitted.confirm);
+          logPasswordLengths('onboarding:signup', password, submitted.password);
+          const validation = validateSignup(submitted);
           setFieldErrors(validation.errors);
           if (!validation.ok) return;
           setFormError('');
@@ -152,13 +208,9 @@ export const SignupScreen: React.FC<{
             .run(async () => {
               setBusy(true);
               try {
-                const attributionToken = await prepareAttribution?.();
+                const attributionToken = await prepareAttribution?.(referralInput.trim().toUpperCase());
                 return await signUpWithEmail(client as OnboardingSupabaseClient, {
-                  fullName,
-                  email,
-                  phone,
-                  password,
-                  confirm,
+                  ...submitted,
                   attributionToken,
                 });
               } finally {
@@ -169,8 +221,8 @@ export const SignupScreen: React.FC<{
               (result) => {
                 if (!result) return; // superseded by an in-flight submit
                 if (result.confirmationRequired) {
-                  writePendingConfirmation(email.trim());
-                  setConfirmationSent(email.trim());
+                  writePendingConfirmation(submitted.email.trim());
+                  setConfirmationSent(submitted.email.trim());
                   return;
                 }
                 writePendingConfirmation('');
@@ -178,21 +230,12 @@ export const SignupScreen: React.FC<{
               },
               (error: Error) => {
                 const mapped = toSafeAuthError(error, 'signup');
-                // "Auth user already created" — this address has an account.
-                // Nothing was duplicated: Supabase Auth refused the second
-                // signUp and `handle_new_user()` is `on conflict (id) do
-                // nothing`, so no second row can appear either. But the owner
-                // is now stuck between two screens: they cannot sign in (if
-                // confirmation is required the account has no usable session
-                // yet) and the form keeps rejecting them. Route to the
-                // confirmation screen instead, which offers both a resend and
-                // a "log in" path, so neither retry can dead-end.
                 if (mapped.code === 'email-in-use') {
-                  writePendingConfirmation(email.trim());
-                  setConfirmationSent(email.trim());
-                  return;
-                }
-                setFormError(mapped.message);
+                  // A retry may reach an account awaiting confirmation. Offer
+                  // resend/login without issuing a second signup request.
+                  writePendingConfirmation(submitted.email.trim());
+                  setConfirmationSent(submitted.email.trim());
+                } else setFormError(mapped.message);
               }
             );
         }}

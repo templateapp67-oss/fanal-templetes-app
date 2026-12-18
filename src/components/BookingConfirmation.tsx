@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { motion } from 'motion/react';
+import { copyToClipboard } from '../lib/clipboard';
 import {
   CalendarPlus,
   Calendar,
@@ -199,13 +200,11 @@ export const BookingConfirmation: React.FC<BookingConfirmationProps> = ({
     [summary]
   );
 
-  const handleCopyBookingId = () => {
-    try {
-      navigator.clipboard?.writeText(summary.bookingId);
+  const handleCopyBookingId = async () => {
+    const ok = await copyToClipboard(summary.bookingId);
+    if (ok) {
       setCopiedId(true);
       setTimeout(() => setCopiedId(false), 2000);
-    } catch {
-      // Clipboard permission denied — the id is on screen and selectable.
     }
   };
 
@@ -343,7 +342,19 @@ export const BookingConfirmation: React.FC<BookingConfirmationProps> = ({
             {formatBookingTime(summary.time)} IST
           </Row>
           <Row icon={<MapPin className="w-3.5 h-3.5" />} label={summary.addressLabel}>
-            {summary.address}
+            {directionsUrl ? (
+              <a
+                href={directionsUrl}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="hover:underline text-slate-900 hover:text-emerald-700 inline-block cursor-pointer"
+                title="View location in Google Maps"
+              >
+                {summary.address} <span className="text-[10px] text-emerald-600 font-sans">↗</span>
+              </a>
+            ) : (
+              summary.address
+            )}
             <span className="block text-[11px] font-normal text-slate-500">{bookingTypeLabel}</span>
           </Row>
         </div>

@@ -7,7 +7,7 @@ import {
   InfoWindow,
   useMap,
 } from '@vis.gl/react-google-maps';
-import { MapPin, Navigation, ExternalLink, Compass } from 'lucide-react';
+import { MapPin, Navigation, ExternalLink } from 'lucide-react';
 
 // Helper component to handle auto-centering when coordinates update
 const MapCenterController: React.FC<{ center: { lat: number; lng: number } }> = ({ center }) => {
@@ -90,7 +90,7 @@ export const GoogleMapsView: React.FC<GoogleMapsViewProps> = ({
     return (
       <div
         style={{ minHeight: height }}
-        className="group relative flex flex-col items-center justify-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-6 text-center transition-all hover:bg-slate-100/70 hover:border-slate-300"
+        className="group relative flex flex-col items-center justify-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-6 text-center transition-all hover:bg-slate-100/70 hover:border-slate-300 [contain:layout]"
       >
         <a
           href={mapsUrl}

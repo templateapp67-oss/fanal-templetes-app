@@ -2,7 +2,7 @@ export interface GeocodeResult {
   lat: number;
   lng: number;
   formattedAddress?: string;
-  source: 'google_js_sdk' | 'google_api' | 'fallback';
+  source: 'google_js_sdk' | 'google_api' | 'server_api' | 'nominatim' | 'fallback';
 }
 
 const MAPS_API_KEY = String(
@@ -10,8 +10,8 @@ const MAPS_API_KEY = String(
 ).trim();
 
 /**
- * Automatically fetches GPS coordinates (latitude, longitude) for a given address
- * using the Google Maps Geocoding API / Google Maps JS SDK Geocoder.
+ * Automatically fetches GPS coordinates (latitude, longitude) for a given address.
+ * Tries server-side API proxy first, then Google Maps JS SDK, HTTP API, and Nominatim fallback.
  */
 export async function geocodeAddressWithGoogleMaps(
   address: string
@@ -20,7 +20,25 @@ export async function geocodeAddressWithGoogleMaps(
 
   const cleanAddress = address.trim();
 
-  // 1. Primary: Use Google Maps JS SDK Geocoder if loaded in the DOM
+  // 1. Primary: Try server proxy endpoint (/api/geocode)
+  try {
+    const serverRes = await fetch(`/api/geocode?address=${encodeURIComponent(cleanAddress)}`, { signal: AbortSignal.timeout(8000) });
+    if (serverRes.ok) {
+      const serverData = await serverRes.json();
+      if (serverData && serverData.success && typeof serverData.lat === 'number' && typeof serverData.lng === 'number' && Number.isFinite(serverData.lat) && Number.isFinite(serverData.lng) && !['city_fallback', 'default_fallback'].includes(serverData.source)) {
+        return {
+          lat: serverData.lat,
+          lng: serverData.lng,
+          formattedAddress: serverData.formattedAddress || cleanAddress,
+          source: 'server_api',
+        };
+      }
+    }
+  } catch (e) {
+    console.warn('Server geocode endpoint unavailable, trying client-side fallback:', e);
+  }
+
+  // 2. Secondary: Use Google Maps JS SDK Geocoder if loaded in the DOM
   if (
     typeof window !== 'undefined' &&
     (window as any).google &&
@@ -30,7 +48,9 @@ export async function geocodeAddressWithGoogleMaps(
     try {
       const geocoder = new (window as any).google.maps.Geocoder();
       const response = await new Promise<any>((resolve) => {
+        const timeout = setTimeout(() => resolve(null), 3500);
         geocoder.geocode({ address: cleanAddress }, (results: any, status: string) => {
+          clearTimeout(timeout);
           if (status === 'OK' && results && results[0]) {
             resolve(results[0]);
           } else {
@@ -55,14 +75,14 @@ export async function geocodeAddressWithGoogleMaps(
     }
   }
 
-  // 2. Secondary: Direct fetch to Google Maps Geocoding REST API (if key present)
+  // 3. Direct fetch to Google Maps Geocoding REST API (if key present)
   if (MAPS_API_KEY) {
     try {
       const url = `https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(
         cleanAddress
       )}&key=${MAPS_API_KEY}`;
 
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: AbortSignal.timeout(3500) });
       const data = await res.json();
 
       if (data.status === 'OK' && data.results && data.results.length > 0) {
@@ -79,32 +99,33 @@ export async function geocodeAddressWithGoogleMaps(
     }
   }
 
-  // 3. Fallback: OpenStreetMap Nominatim for dev/demo fallback if key is a mock key
+  // 4. OpenStreetMap Nominatim for dev/demo fallback
   try {
     const fallbackRes = await fetch(
       `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(
         cleanAddress
-      )}`
+      )}`, { signal: AbortSignal.timeout(3500) }
     );
-    const fallbackData = await fallbackRes.json();
-    if (fallbackData && fallbackData.length > 0) {
-      return {
-        lat: parseFloat(fallbackData[0].lat),
-        lng: parseFloat(fallbackData[0].lon),
-        formattedAddress: fallbackData[0].display_name,
-        source: 'fallback',
-      };
+    if (fallbackRes.ok) {
+      const fallbackData = await fallbackRes.json();
+      if (fallbackData && fallbackData.length > 0) {
+        return {
+          lat: parseFloat(fallbackData[0].lat),
+          lng: parseFloat(fallbackData[0].lon),
+          formattedAddress: fallbackData[0].display_name,
+          source: 'nominatim',
+        };
+      }
     }
   } catch (err) {
-    console.error('All geocoding attempts failed:', err);
+    console.warn('Client-side Nominatim fetch failed:', err);
   }
 
   return null;
 }
 
 /**
- * Reverse-geocodes GPS coordinates (latitude, longitude) into a physical address
- * using the Google Maps Geocoding API / Google Maps JS SDK Geocoder, with a Nominatim fallback.
+ * Reverse-geocodes GPS coordinates (latitude, longitude) into a physical address.
  */
 export async function reverseGeocodeWithGoogleMaps(
   lat: number,
@@ -120,7 +141,9 @@ export async function reverseGeocodeWithGoogleMaps(
     try {
       const geocoder = new (window as any).google.maps.Geocoder();
       const response = await new Promise<any>((resolve) => {
+        const timeout = setTimeout(() => resolve(null), 3500);
         geocoder.geocode({ location: { lat, lng } }, (results: any, status: string) => {
+          clearTimeout(timeout);
           if (status === 'OK' && results && results[0]) {
             resolve(results[0]);
           } else {
@@ -133,16 +156,16 @@ export async function reverseGeocodeWithGoogleMaps(
         return response.formatted_address;
       }
     } catch (e) {
-      console.warn('Google Maps JS Reverse Geocoder failed, trying HTTP API fallback:', e);
+      console.warn('Google Maps JS Reverse Geocoder failed:', e);
     }
   }
 
-  // 2. Secondary: Direct fetch to Google Maps Geocoding REST API (if key present)
+  // 2. Direct fetch to Google Maps Geocoding REST API (if key present)
   if (MAPS_API_KEY) {
     try {
       const url = `https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lng}&key=${MAPS_API_KEY}`;
 
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: AbortSignal.timeout(3500) });
       const data = await res.json();
 
       if (data.status === 'OK' && data.results && data.results.length > 0) {
@@ -156,15 +179,17 @@ export async function reverseGeocodeWithGoogleMaps(
   // 3. Fallback: OpenStreetMap Nominatim for dev/demo fallback
   try {
     const fallbackRes = await fetch(
-      `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}`
+      `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}`, { signal: AbortSignal.timeout(3500) }
     );
-    const fallbackData = await fallbackRes.json();
-    if (fallbackData && fallbackData.display_name) {
-      return fallbackData.display_name;
+    if (fallbackRes.ok) {
+      const fallbackData = await fallbackRes.json();
+      if (fallbackData && fallbackData.display_name) {
+        return fallbackData.display_name;
+      }
     }
   } catch (err) {
-    console.error('All reverse geocoding attempts failed:', err);
+    console.warn('Client-side Nominatim reverse geocode failed:', err);
   }
 
-  return null;
+  return '';
 }

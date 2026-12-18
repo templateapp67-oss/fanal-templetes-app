@@ -40,14 +40,14 @@ function durationFromEnv(name: string, fallback: number, min = 50, max = 120_000
 }
 
 /** Default budget for a single database round-trip. */
-export const DEFAULT_DB_TIMEOUT_MS = durationFromEnv('DB_TIMEOUT_MS', 6000);
+export const DEFAULT_DB_TIMEOUT_MS = durationFromEnv('DB_TIMEOUT_MS', 15000);
 /** Shorter budget for "nice to have" lookups (owner resolution, notifications). */
-export const LOOKUP_DB_TIMEOUT_MS = durationFromEnv('DB_LOOKUP_TIMEOUT_MS', 4000);
+export const LOOKUP_DB_TIMEOUT_MS = durationFromEnv('DB_LOOKUP_TIMEOUT_MS', 10000);
 /** Hard ceiling for a whole API request before we answer 504 ourselves. */
 // Keep the self-imposed response deadline below the common 10s serverless
 // invocation ceiling, even when an operator accidentally configures a larger
 // value. A platform-generated HTML 500 must never win the race.
-export const API_REQUEST_TIMEOUT_MS = durationFromEnv('API_REQUEST_TIMEOUT_MS', 9000, 50, 9500);
+export const API_REQUEST_TIMEOUT_MS = durationFromEnv('API_REQUEST_TIMEOUT_MS', 25000, 50, 30000);
 
 export interface DbResult<T = any> {
   data: T | null;
@@ -122,6 +122,8 @@ export interface RunDbOptions {
   deadlineAt?: number;
   /** Retry a transient failure once (default true). */
   retry?: boolean;
+  /** A timed-out write may have committed. Do not blindly submit it again. */
+  retryOnTimeout?: boolean;
   /** Delay before the retry (ms, default 250). */
   retryDelayMs?: number;
 }
@@ -140,7 +142,7 @@ export async function runDb<T = any>(
   build: () => PromiseLike<{ data: T | null; error: any }>,
   options: RunDbOptions
 ): Promise<DbResult<T>> {
-  const { label, timeoutMs = DEFAULT_DB_TIMEOUT_MS, deadlineAt, retry = true, retryDelayMs = 250 } = options;
+  const { label, timeoutMs = DEFAULT_DB_TIMEOUT_MS, deadlineAt, retry = true, retryOnTimeout = true, retryDelayMs = 250 } = options;
   const startedAt = Date.now();
   const maxAttempts = retry ? 2 : 1;
   let lastError: any = null;
@@ -164,7 +166,7 @@ export async function runDb<T = any>(
     try {
       const result = await withDbTimeout(build(), label, attemptTimeout);
       const error = (result as any)?.error ?? null;
-      if (error && isTransientDbError(error) && attempt < maxAttempts) {
+      if (error && isTransientDbError(error) && (retryOnTimeout || error.code !== 'db_timeout') && attempt < maxAttempts) {
         lastError = error;
         const retryRemaining = typeof deadlineAt === 'number' ? deadlineAt - Date.now() : retryDelayMs;
         if (retryRemaining <= 0) break;
@@ -182,7 +184,7 @@ export async function runDb<T = any>(
     } catch (err: any) {
       lastError = err;
       timedOut = err instanceof DbTimeoutError;
-      if (isTransientDbError(err) && attempt < maxAttempts) {
+      if (isTransientDbError(err) && (retryOnTimeout || !timedOut && err?.code !== 'db_timeout') && attempt < maxAttempts) {
         const retryRemaining = typeof deadlineAt === 'number' ? deadlineAt - Date.now() : retryDelayMs;
         if (retryRemaining <= 0) break;
         console.warn(`[DB] ${label} attempt ${attempt} threw (${err?.message || err}); retrying…`);

@@ -172,7 +172,7 @@ test('an in-flight submit shows the busy state and the fields lock', async () =>
       assert.equal(input.disabled, true, `${input.id} is disabled while busy`);
     }
     release!();
-    await wait(() => !!host.textContent?.includes('Account creation failed'), 'the safe error copy');
+    await wait(() => !!host.textContent?.includes('Account creation could not be completed'), 'the safe error copy');
     assert.equal((host.querySelector('button[type="submit"]') as HTMLButtonElement).disabled, false);
   } finally {
     await close();
@@ -199,6 +199,10 @@ test('a user with no session lands on the inbox screen, not a login', async () =
     assert.deepEqual(signUpCall.args.options.data, {
       full_name: 'Uma Rao',
       phone_number: '+919845077654',
+      phone: '+919845077654',
+      salon_name: '',
+      city: '',
+      referral_code: null,
     });
   } finally {
     await close();

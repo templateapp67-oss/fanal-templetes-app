@@ -1,6 +1,8 @@
+import { handleGeocodeRequest } from '../server/geocode.js';
 import { registerReferralAttributionRoutes } from '../server/referralAttribution.js';
 import { availabilityHandler, customerPaymentOrderHandler } from '../server/customerAvailability.js';
 import { ownerDashboardHandler, salonHoursHandler } from '../server/ownerDashboard.js';
+import { createOwnerSalonHandler } from '../server/backendContext.js';
 // Loads process env > .env > .env.development (see server/env.ts).
 import "../server/env.js";
 import express from "express";
@@ -24,6 +26,8 @@ import {
 import { createBookingCheckinHandler } from "../server/bookingCheckin.js";
 import { registerCustomerRoutes } from "../server/customerRoutes.js";
 import { registerStaffPerformanceRoutes } from "../server/staffPerformanceRoutes.js";
+import { registerPartnerPortalRoutes } from "../server/partnerPortalRoutes.js";
+import { registerAdminRoutes } from "../server/adminRoutes.js";
 import {
   createMyBookingsListHandler,
   createMyBookingDetailHandler,
@@ -41,8 +45,16 @@ import {
 } from "../server/dbGuard.js";
 import { installProcessGuards } from "../server/processGuards.js";
 import { asyncRoute, normalizeApiRequestUrl } from "../server/expressSafety.js";
-import { safeDatabaseError, sendSafeError } from "../server/safeError.js";
-import { lookupSalon } from "../server/siteLookup.js";
+import {
+  safeDatabaseError,
+  sendSafeError,
+  ApiValidationError,
+  ApiServerError,
+  ApiUnavailableError,
+  ApiInvalidStateError,
+} from "../server/safeError.js";
+import { lookupSalon, normalizeSiteIdentifier } from "../server/siteLookup.js";
+import { publicSocialShellHandler } from "../server/publicSocialShell.js";
 import {
   handleRazorpayConfig,
   handleCreateRazorpayOrder,
@@ -59,6 +71,11 @@ const app = express();
 // Vercel rewrites and direct function invocations do not always preserve the
 // `/api` prefix in req.url. Normalize that shape before Express matches routes.
 app.use(normalizeApiRequestUrl);
+// CORS for cross-origin API callers (different preview/custom/subdomain
+// host). Same-origin traffic (no Origin header) passes through untouched.
+// Mounted BEFORE express.json and the routes so OPTIONS preflights and body-parser
+// errors (such as 413 Payload Too Large) always include CORS headers.
+app.use(nexoraCors);
 // `verify` keeps the RAW body bytes around: the Razorpay webhook signature is
 // an HMAC over exactly what was sent, so the parsed object cannot be re-used.
 app.use(
@@ -69,11 +86,16 @@ app.use(
     },
   })
 );
-// CORS for cross-origin API callers (different preview/custom/subdomain
-// host). Same-origin traffic (no Origin header) passes through untouched.
-// Must sit BEFORE the routes so OPTIONS preflights never hit the JSON-404
-// catch-all — that is exactly the "404 / blocked by CORS" failure mode.
-app.use(nexoraCors);
+app.use((err: any, _req: any, res: any, next: any) => {
+  if (err && (err.type === 'entity.too.large' || err.status === 413 || err.statusCode === 413)) {
+    return res.status(413).json({
+      success: false,
+      code: 'PAYLOAD_TOO_LARGE',
+      error: 'Website content is too large; please use smaller or fewer inline images.',
+    });
+  }
+  return next(err);
+});
 registerReferralAttributionRoutes(app);
 
 /** Owner email for booking notifications, resolved from the profiles row. */
@@ -101,7 +123,7 @@ const db = admin ?? supabase;
 // missing; it should answer with a clear 503 instead.
 const isVercelRuntime =
   process.env.VERCEL === '1' || process.env.VERCEL === 'true' || Boolean(process.env.VERCEL_ENV);
-const allowMockBookingAuth = isMockSupabase && !isVercelRuntime;
+const allowMockBookingAuth = isMockSupabase && !isVercelRuntime && process.env.NODE_ENV !== 'production';
 const bookingHandlerIsMock = allowMockBookingAuth;
 
 if (!isMockSupabase && !admin) {
@@ -139,149 +161,6 @@ if (!isMockSupabase && !admin) {
   }
 }
 
-// Define default Arts By Uma salon profile
-const artsByUmaSalon = {
-  profile: {
-    ownerId: null,
-    businessType: 'hair_salon',
-    businessName: 'Arts By Uma',
-    ownerName: 'Uma',
-    ownerRole: 'Founder & Master Stylist',
-    phone: '+91 98450 77654',
-    whatsapp: '+91 98450 77654',
-    email: 'hello@artsbyuma.com',
-    tagline: 'Precision Cuts, Creative Hair Artistry & Luxury Nail Lounge',
-    about:
-      'Welcome to Arts By Uma. Founded by Uma, our boutique studio brings together master precision haircuts, bespoke balayage, sculpted gel nail art, and restorative hair spa therapies in a luxury sanctuary. We craft personalized looks that elevate your confidence and natural beauty.',
-    ownerPhotoUrl: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=500&q=80',
-    coverImageUrl: 'https://images.unsplash.com/photo-1560066984-138dadb4c035?auto=format&fit=crop&w=1200&q=80',
-    themePreset: 'slate_silver',
-    currency: '₹',
-    subdomain: 'arts-by-uma',
-    address: '100 Feet Road, 12th Main, Indiranagar',
-    city: 'Bengaluru',
-    postalCode: '560038',
-    state: 'Karnataka',
-    instagramHandle: 'arts_by_uma',
-    requireDeposit: true,
-    depositPercentage: 20,
-    themeAccentKey: 'slate',
-    whiteLabelEnabled: true,
-  } as SalonProfile,
-  services: [
-    { id: 'hs-1', name: 'Master Stylist Precision Cut & Blowdry', category: 'Hair Artistry', description: 'Sculpted haircut tailored to face geometry, invigorating scalp wash, and professional salon blowout.', icon: 'scissors', price: 750, durationMinutes: 45, popular: true, showDuration: true },
-    { id: 'hs-2', name: 'Classic Layered Cut & Argan Wash', category: 'Hair Artistry', description: 'Texturizing layers, split-end removal, and deep cleanse with organic Moroccan argan oil shampoo.', icon: 'scissors', price: 450, durationMinutes: 35, popular: false, showDuration: true },
-    { id: 'hs-3', name: 'Signature Caramel Balayage & Olaplex Glaze', category: 'Color Alchemy', description: 'Custom hand-painted multidimensional caramel, copper, or hazelnut highlights with bonded Olaplex protection.', icon: 'sparkles', price: 5200, durationMinutes: 150, popular: true, showDuration: true },
-    { id: 'hs-4', name: 'Full Set Gel-X Sculpted Extensions & Nail Art', category: 'Nail Couture', description: 'Damage-free soft gel tips custom fitted to your natural nail bed with custom handpainted art and glossy UV seal.', icon: 'sparkles', price: 2400, durationMinutes: 90, popular: true, showDuration: true },
-    { id: 'hs-5', name: 'Formaldehyde-Free Keratin Smoothing', category: 'Treatments', description: 'Infuses active keratin proteins, eliminating 95% frizz with mirror-like shine for up to 14 weeks.', icon: 'sparkles', price: 4200, durationMinutes: 120, popular: true, showDuration: true },
-    { id: 'hs-6', name: 'Hair Botox Deep Fiber Reconstruction', category: 'Treatments', description: 'Intense peptide filler mask for chemically damaged or heat-stressed hair fibers.', icon: 'sparkles', price: 3600, durationMinutes: 90, popular: false, showDuration: true },
-    { id: 'hs-7', name: 'Red Carpet HD Glass Skin & Party Makeover', category: 'Editorial Glam', description: 'Flawless camera-ready HD base, soft contour, winged eyeliner, and magnetic flutter lashes.', icon: 'sparkles', price: 4500, durationMinutes: 75, popular: true, showDuration: true },
-    { id: 'hs-8', name: 'Russian Dry Cuticle Precision Manicure', category: 'Nail Couture', description: 'E-file precision diamond bit cuticle cleanup, keratin basecoat, and high-shine gel polish.', icon: 'sparkles', price: 1100, durationMinutes: 60, popular: false, showDuration: true },
-    { id: 'hs-9', name: 'Express Glow Organic Cleanup & De-Tan', category: 'Skin & Spa', description: 'Gentle fruit peel scrub, pore steam, blackhead removal, and saffron brightening mask.', icon: 'sparkles', price: 850, durationMinutes: 40, popular: false, showDuration: true },
-  ] as SalonService[],
-  stylists: [
-    { id: 'hs-st-uma', name: 'Uma', role: 'Founder & Master Stylist', avatarUrl: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=400&q=80', bio: 'Founder with 12+ years of experience. Specializes in precision structural cuts, dimensional color, and bespoke nail couture.', phone: '+91 98450 77654', specialties: ['Structural Cuts', 'Balayage Color', 'Keratin Smoothing', 'Gel-X Extensions'], assignedServices: ['hs-1', 'hs-3', 'hs-4', 'hs-5', 'hs-7'], rating: 4.98, commissionRate: 35, status: 'Available', accessRole: 'Manager (Full Access)', hidePhone: false, schedule: [] },
-    { id: 'hs-st-1', name: 'Ananya Sharma', role: 'Senior Precision Stylist', avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=400&q=80', bio: 'Senior colorist and stylist with extensive background in balayage, ombre, and volume blowouts.', phone: '+91 98450 12890', specialties: ['Precision Fringes', 'Balayage & Color', 'Volume Blowouts'], assignedServices: ['hs-1', 'hs-2', 'hs-3', 'hs-5'], rating: 4.95, commissionRate: 30, status: 'Available', accessRole: 'Service Provider (Assigned)', hidePhone: false, schedule: [] },
-    { id: 'hs-st-2', name: 'Rohan Kapoor', role: 'Stylist & Hair Craftsman', avatarUrl: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=400&q=80', bio: 'Men and women haircut specialist with expertise in dry cutting, skin fades, and textured styling.', phone: '+91 98450 33412', specialties: ['Dry Cutting', 'Men & Women Styling', 'Fade Geometry'], assignedServices: ['hs-1', 'hs-2', 'hs-6'], rating: 4.92, commissionRate: 25, status: 'Available', accessRole: 'Service Provider (Assigned)', hidePhone: false, schedule: [] },
-    { id: 'hs-st-3', name: 'Kavita Deshmukh', role: 'Hair Texture & Scalp Specialist', avatarUrl: 'https://images.unsplash.com/photo-1567532939604-b6b5b0db2604?auto=format&fit=crop&w=400&q=80', bio: 'Trichology-trained scalp and hair botox specialist focusing on restorative therapies.', phone: '+91 98450 99881', specialties: ['Hair Botox', 'Scalp Analysis', 'Thermal Tongs'], assignedServices: ['hs-5', 'hs-6', 'hs-9'], rating: 4.89, commissionRate: 25, status: 'Available', accessRole: 'Service Provider (Assigned)', hidePhone: false, schedule: [] },
-  ] as Stylist[],
-};
-
-mockSalons['arts-by-uma'] = artsByUmaSalon;
-mockSalons['artsbyuma'] = artsByUmaSalon;
-mockSalons['mirakistudio'] = {
-  ...artsByUmaSalon,
-  profile: {
-    ...artsByUmaSalon.profile,
-    businessName: 'Miraki Hair Cut & Styling Studio',
-    subdomain: 'mirakistudio',
-  },
-};
-
-// Subdomains that legitimately fall back to the bundled demo catalogue when no
-// matching row exists in the database (and in mock mode). Exact keys only —
-// previously `sub.includes('uma')` also hijacked unrelated subdomains such as
-// "aroma", "perfume" or "zuma" and served them Uma's salon.
-const DEMO_SUBDOMAINS = new Set(['arts-by-uma', 'artsbyuma']);
-
-function mapProfileRow(row: any): SalonProfile {
-  const workingHours = row.working_hours || {};
-  return {
-    workingHoursMonFri: workingHours.monFri || '',
-    workingHoursSat: workingHours.saturday || '',
-    workingHoursSun: workingHours.sunday || '',
-    homeService: row.home_service || undefined,
-    ownerId: row.id,
-    businessType: (row.business_type as SalonProfile['businessType']) || 'hair_salon',
-    businessName: row.salon_name || 'Arts By Uma',
-    ownerName: row.full_name || 'Uma',
-    ownerRole: row.owner_role || 'Founder & Master Stylist',
-    phone: row.phone_number || '+91 98450 77654',
-    whatsapp: row.whatsapp || row.phone_number || '+91 98450 77654',
-    email: row.email || 'hello@artsbyuma.com',
-    tagline: row.tagline || 'Precision Cuts, Creative Hair Artistry & Luxury Nail Lounge',
-    about: row.about || 'Welcome to Arts By Uma. Founded by Uma, our boutique studio brings together master precision haircuts, bespoke balayage, sculpted gel nail art, and restorative hair spa therapies.',
-    ownerPhotoUrl: row.owner_photo_url || '',
-    coverImageUrl: row.cover_image_url || '',
-    logoUrl: row.logo_url || undefined,
-    themePreset: (row.theme_preset as SalonProfile['themePreset']) || 'slate_silver',
-    currency: row.currency || '₹',
-    subdomain: row.subdomain || 'arts-by-uma',
-    customDomain: row.custom_domain || undefined,
-    address: row.full_address || '100 Feet Road, 12th Main, Indiranagar',
-    city: row.city || 'Bengaluru',
-    postalCode: row.postal_code || '560038',
-    state: row.state || 'Karnataka',
-    latitude: row.latitude ?? undefined,
-    longitude: row.longitude ?? undefined,
-    instagramHandle: row.instagram_handle || 'arts_by_uma',
-    facebookPage: row.facebook_page || undefined,
-    youtubeChannel: row.youtube_channel || undefined,
-    tiktokProfile: row.tiktok_profile || undefined,
-    googleBusinessUrl: row.google_business_url || undefined,
-    requireDeposit: row.require_deposit ?? false,
-    depositPercentage: row.deposit_percentage ?? 20,
-    themeAccentKey: row.theme_accent_key || 'slate',
-    customAccentColor: row.custom_accent_color || undefined,
-    landmark: row.landmark || undefined,
-    foundingYear: row.founding_year || undefined,
-    whiteLabelEnabled: row.white_label_enabled ?? true,
-  };
-}
-
-function mapServiceRow(row: any): SalonService {
-  return {
-    id: row.id,
-    name: row.name,
-    category: row.category || 'General',
-    description: row.description || '',
-    icon: row.icon || 'sparkles',
-    price: Number(row.price ?? 0),
-    durationMinutes: row.duration_minutes ?? 45,
-    popular: row.popular ?? false,
-    showDuration: row.show_duration ?? true,
-  };
-}
-
-function mapStylistRow(row: any): Stylist {
-  return {
-    id: row.id,
-    name: row.name,
-    role: row.role || 'Service Provider',
-    avatarUrl: row.avatar_url || '',
-    bio: row.bio || '',
-    phone: row.phone || '',
-    specialties: row.specialties || [],
-    assignedServices: row.assigned_services || [],
-    rating: Number(row.rating ?? 5),
-    commissionRate: Number(row.commission_rate ?? 0),
-    status: row.status || 'Available',
-    accessRole: row.access_role || 'Service Provider (Assigned)',
-    hidePhone: row.hide_phone ?? false,
-    schedule: row.schedule || [],
-  };
-}
-
 async function resolveSalonFromHost(req: any, deadlineAt?: number) {
   const host = req.headers.host || req.get('host') || '';
   const tenant = resolveTenantFromHost(host);
@@ -291,7 +170,7 @@ async function resolveSalonFromHost(req: any, deadlineAt?: number) {
     const identifier = tenant.customDomain || tenant.subdomain;
     const isCustom = Boolean(tenant.customDomain);
     const { found, salon, error } = await lookupSalon(
-      { db, isMockSupabase, mockSalons },
+      { db: admin || db, isMockSupabase, mockSalons },
       identifier,
       isCustom,
       deadlineAt
@@ -307,6 +186,8 @@ async function resolveSalonFromHost(req: any, deadlineAt?: number) {
   }
 }
 
+app.get('/api/geocode', asyncRoute(handleGeocodeRequest));
+
 app.get(
   "/api/health",
   withRequestTimeout(API_REQUEST_TIMEOUT_MS),
@@ -320,10 +201,51 @@ app.get(
 );
 
 app.get("/api/site", withRequestTimeout(API_REQUEST_TIMEOUT_MS), asyncRoute(async (req, res) => {
+  const querySite = normalizeSiteIdentifier(req.query?.site || req.query?.subdomain || req.query?.tenant || '');
+  if (querySite) {
+    const { found, salon, error } = await lookupSalon(
+      { db: admin || db, isMockSupabase, mockSalons },
+      querySite,
+      false,
+      res.locals?.requestDeadlineAt
+    );
+    if (error) {
+      // Sanitized answer to the browser; raw database code → server log so an
+      // operator can tell "keys rejected" (401/PGRST301) from "table missing".
+      console.error('[Site lookup] database read failed', {
+        site: querySite,
+        code: (error as any)?.code ?? null,
+        message: (typeof (error as any)?.message === 'string' ? (error as any).message : '(no message in the database response)').replace(/\s+/g, ' ').slice(0, 300),
+      });
+      const safe = safeDatabaseError(error, 'Database read failed while loading this site.');
+      return res.status(safe.status).json({
+        success: false,
+        found: false,
+        isTenant: true,
+        tenant: { subdomain: querySite, customDomain: null },
+        code: safe.code,
+        error: safe.message,
+        retryable: safe.retryable,
+      });
+    }
+    return res.json({
+      found,
+      isTenant: true,
+      tenant: { subdomain: querySite, customDomain: null },
+      salon: salon || null,
+      baseDomain: BASE_DOMAIN,
+    });
+  }
+
   const { host, tenant, salon, error } = await resolveSalonFromHost(req, res.locals?.requestDeadlineAt);
   if (error) {
     // DB failure while resolving the tenant — JSON 500 (never "not found"),
-    // so the SPA logs the real status instead of guessing.
+    // so the SPA logs the real status instead of guessing. Raw code → server log.
+    console.error('[Site lookup] tenant-host database read failed', {
+      host,
+      code: (error as any)?.code ?? null,
+      message: (typeof (error as any)?.message === 'string' ? (error as any).message : '(no message in the database response)').replace(/\s+/g, ' ').slice(0, 300),
+    });
     const safe = safeDatabaseError(error, 'Database read failed while loading this site.');
     return res.status(safe.status).json({
       success: false,
@@ -331,7 +253,7 @@ app.get("/api/site", withRequestTimeout(API_REQUEST_TIMEOUT_MS), asyncRoute(asyn
       isTenant: true,
       code: safe.code,
       error: safe.message,
-      ...(safe.retryable ? { retryable: true } : {}),
+      retryable: safe.retryable,
     });
   }
   if (!tenant) {
@@ -348,11 +270,11 @@ app.get("/api/site", withRequestTimeout(API_REQUEST_TIMEOUT_MS), asyncRoute(asyn
 }));
 
 app.get("/api/site/:subdomain", withRequestTimeout(API_REQUEST_TIMEOUT_MS), asyncRoute(async (req, res) => {
-  const sub = String(req.params.subdomain || '').toLowerCase();
+  const sub = normalizeSiteIdentifier(req.params.subdomain || '');
   const deadlineAt = res.locals?.requestDeadlineAt;
   try {
     const { found, salon, error } = await lookupSalon(
-      { db, isMockSupabase, mockSalons },
+      { db: admin || db, isMockSupabase, mockSalons },
       sub,
       false,
       deadlineAt
@@ -366,7 +288,7 @@ app.get("/api/site/:subdomain", withRequestTimeout(API_REQUEST_TIMEOUT_MS), asyn
         found: false,
         code: safe.code,
         error: safe.message,
-        ...(safe.retryable ? { retryable: true } : {}),
+        retryable: safe.retryable,
       });
     }
 
@@ -385,6 +307,11 @@ app.get("/api/site/:subdomain", withRequestTimeout(API_REQUEST_TIMEOUT_MS), asyn
     });
   }
 }));
+
+// Crawler-ready HTML for a public salon home page. Called by the Vercel
+// middleware (root middleware.ts), which must stay import-free and therefore
+// cannot render the metadata itself. See server/publicSocialShell.ts.
+app.get("/api/public-shell", withRequestTimeout(API_REQUEST_TIMEOUT_MS), asyncRoute(publicSocialShellHandler));
 
 // ============================================================================
 // BOOKINGS + NOTIFICATIONS (read/update) — shared with server.ts via
@@ -425,6 +352,8 @@ app.post("/api/bookings/mine/review", withRequestTimeout(API_REQUEST_TIMEOUT_MS)
 
 app.post("/api/owner/hours", withRequestTimeout(API_REQUEST_TIMEOUT_MS), asyncRoute(salonHoursHandler(db)));
 app.get("/api/bookings/availability", withRequestTimeout(API_REQUEST_TIMEOUT_MS), asyncRoute(availabilityHandler(db)));
+app.get("/api/owner/salon", withRequestTimeout(API_REQUEST_TIMEOUT_MS), asyncRoute(createOwnerSalonHandler(db)));
+app.get("/api/owner/resolution", withRequestTimeout(API_REQUEST_TIMEOUT_MS), asyncRoute(createOwnerSalonHandler(db)));
 app.get("/api/owner/dashboard", withRequestTimeout(API_REQUEST_TIMEOUT_MS), asyncRoute(ownerDashboardHandler(db)));
 app.post("/api/owner/appointments", withRequestTimeout(API_REQUEST_TIMEOUT_MS), asyncRoute(ownerDashboardHandler(db, true)));
 app.get("/api/bookings", withRequestTimeout(API_REQUEST_TIMEOUT_MS), asyncRoute(createBookingsListHandler(bookingRouteDeps)));
@@ -457,6 +386,53 @@ registerCustomerRoutes(
 );
 
 registerStaffPerformanceRoutes(app);
+
+// ==========================================================================
+// GROWTH PARTNER PORTAL OPERATIONS — /api/partner/*
+// --------------------------------------------------------------------------
+// The HTTP surface behind the promoted partner sidebar sections (Earnings,
+// Withdrawals, Marketing Materials, Partner Levels, Leaderboards,
+// Notifications, Support). Handlers verify the caller's bearer token and then
+// call the same session-scoped RPCs the SPA would call directly, so RLS and
+// the functions' own "active partner" guard stay in force; the browser falls
+// back to the direct RPC whenever these routes are not deployed.
+// ==========================================================================
+// ==========================================================================
+// ADMIN & MANAGER MANAGEMENT — /api/admin/* + the PUBLIC onboarding form
+// --------------------------------------------------------------------------
+// Same mount as server.ts, on the serverless entry: the staff routes verify
+// the caller and ask SQL for their role, the public onboarding routes trust
+// only the link token, and the service-role client is used for exactly two
+// things (creating the approved manager's Auth user, and the private
+// `manager-documents` bucket). On a deploy without a service key those two
+// answer 503 instead of pretending.
+// ==========================================================================
+registerAdminRoutes(
+  app,
+  {
+    db,
+    isMock: bookingHandlerIsMock,
+    admin: admin ?? undefined,
+  },
+  asyncRoute
+);
+
+registerPartnerPortalRoutes(
+  app,
+  {
+    db,
+    isMock: bookingHandlerIsMock,
+    // Private marketing buckets: a 60-second URL, signed only after the
+    // asset proved itself present in the CALLER's published list.
+    signAssetUrl: admin
+      ? async (bucket: string, path: string) => {
+          const { data, error } = await admin.storage.from(bucket).createSignedUrl(path, 60);
+          return error || !data ? null : (data as any).signedUrl || null;
+        }
+      : undefined,
+  },
+  asyncRoute
+);
 
 
 // ============================================================================
@@ -511,190 +487,184 @@ app.post(
 );
 
 app.post("/api/generate-bio", withRequestTimeout(API_REQUEST_TIMEOUT_MS), asyncRoute(async (req, res) => {
-  try {
-    const { businessName, businessType, ownerName, vibe, specialties } = req.body;
+    // Phase 12 hardened: validated input + proper error codes.
+    const { businessName, businessType, ownerName, vibe, specialties, targetCustomers = 'Luxury', storyTone = 'Professional' } = req.body || {};
+    if (typeof businessName !== 'string' || businessName.trim().length < 2) {
+      throw new ApiValidationError('businessName is required (min 2 characters).', { field: 'businessName' });
+    }
+    if (typeof businessType !== 'string' || businessType.trim().length < 2) {
+      throw new ApiValidationError('businessType is required.', { field: 'businessType' });
+    }
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
-      return res.json({
-        tagline: `Elevating ${businessType?.replace('_', ' ') || 'salon'} with bespoke luxury & precision care.`,
-        bio: `Welcome to ${businessName || 'Arts By Uma'}, founded by ${ownerName || 'Uma'}. We are a modern sanctuary dedicated to ${specialties || 'exceptional salon services'}. Blending a ${vibe || 'luxury'} aesthetic with high-performance organic products, our mission is to make every client feel renewed and confident.`
-      });
+      throw new ApiUnavailableError('AI generation is not configured on this server. Set GEMINI_API_KEY.', 'ai_unavailable');
     }
-
-    const ai = new GoogleGenAI({ apiKey });
-    const prompt = `Write a high-converting tagline (max 10 words) and a compelling salon story/about bio (2-3 sentences) for a beauty business with details:
-Salon: ${businessName}
+    let parsed: any;
+    try {
+      const ai = new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } });
+      const prompt = `Write a high-converting tagline (max 10 words) and a compelling salon story/about bio of 100-150 words for a beauty business with the following details:
+Salon Name: ${businessName}
 Category: ${businessType}
-Founder: ${ownerName}
-Vibe: ${vibe}
-Specialties: ${specialties}
+Founder: ${ownerName || ''}
+Atmosphere/Vibe: ${vibe || ''}
+Target customers: ${targetCustomers}
+Story tone: ${storyTone}
+Specialties: ${specialties || ''}
 
-Return strictly valid JSON: {"tagline": "...", "bio": "..."}`;
-
-    const response = await ai.models.generateContent({
-      model: 'gemini-1.5-flash',
-      contents: prompt,
-      config: { responseMimeType: 'application/json' }
-    });
-
-    const text = response.text;
-    if (text) {
-      return res.json(JSON.parse(text));
+Return strictly valid JSON in this format:
+{"taglines": ["...","...","...","...","..."], "tagline": "...", "bio": "..."}`;
+      const response = await ai.models.generateContent({
+        model: 'gemini-2.5-flash',
+        contents: prompt,
+        config: { responseMimeType: 'application/json' },
+      });
+      if (!response.text) throw new ApiServerError('AI provider returned an empty response.');
+      parsed = JSON.parse(response.text);
+    } catch (err) {
+      if (err instanceof Error && typeof (err as any).status === 'number' && (err as any).status >= 400 && (err as any).status < 600) throw err;
+      throw new ApiServerError('Failed to generate bio with AI. Please try again.', err);
     }
-    throw new Error('Empty AI response');
-  } catch (err) {
-    return res.json({
-      tagline: `Redefining beauty & relaxation in a luxury space.`,
-      bio: `Welcome to ${req.body.businessName || 'our studio'}. Our passionate team offers bespoke salon treatments designed to accentuate your unique natural style.`
-    });
-  }
-}));
+    return res.status(200).json(parsed);
+  }));
++
+// Premium brand tagline generator. The response is deliberately a bare JSON
+// array so callers can render the five options without parsing prose.
+app.post("/api/generate-taglines", withRequestTimeout(API_REQUEST_TIMEOUT_MS), asyncRoute(async (req, res) => {
+    const { salonName, businessName, templateId, templateVibe, city } = req.body || {};
+    const resolvedSalonName = typeof salonName === 'string' && salonName.trim() ? salonName.trim() : String(businessName || '').trim();
+    if (resolvedSalonName.length < 2) throw new ApiValidationError('salonName is required (min 2 characters).', { field: 'salonName' });
+    if (typeof templateId !== 'string' || templateId.trim().length < 2) throw new ApiValidationError('templateId is required.', { field: 'templateId' });
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) throw new ApiUnavailableError('AI generation is not configured on this server. Set GEMINI_API_KEY.', 'ai_unavailable');
+    try {
+      const ai = new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } });
+      const prompt = `You are an expert brand strategist for Nexora SalonOS.
+
+Context:
+- Salon Name: ${resolvedSalonName}
+- Selected Template ID: ${templateId}
+- Active Vibe / Mood: ${String(templateVibe || 'Premium salon')}
+- Location: ${String(city || 'India')}
+
+Task:
+Generate 5 high-converting, premium taglines/catchphrases for the salon owner.
+- Match the vibe of the selected template precisely.
+- Keep them punchy, short (under 8 words), and elegant.
+- Mix angles in this exact order: 1 Luxury/VIP, 1 Craftsmanship/Artistry, 1 Trust/Care, 1 Modern Minimal, and 1 Local Premium.
+
+Return ONLY a valid JSON array of exactly 5 strings. Do not include markdown, labels, or any other keys.`;
+      const response = await ai.models.generateContent({ model: 'gemini-2.5-flash', contents: prompt, config: { responseMimeType: 'application/json' } });
+      const parsed = JSON.parse(response.text || '[]');
+      if (!Array.isArray(parsed) || parsed.length !== 5 || parsed.some(item => typeof item !== 'string' || !item.trim())) throw new ApiServerError('AI provider returned an invalid tagline list.');
+      return res.status(200).json(parsed.map(item => item.trim()));
+    } catch (err) {
+      if (err instanceof Error && typeof (err as any).status === 'number' && (err as any).status >= 400 && (err as any).status < 600) throw err;
+      throw new ApiServerError('Failed to generate taglines with AI. Please try again.', err);
+    }
+  }));
 
 app.post("/api/generate-promo-image", withRequestTimeout(API_REQUEST_TIMEOUT_MS), asyncRoute(async (req, res) => {
-  try {
-    const { prompt, serviceName, category, style, aspectRatio = "1:1" } = req.body;
+    // Phase 12 hardened: no 200-with-error, validates aspectRatio.
+    const { prompt, serviceName, category, style, aspectRatio = "1:1" } = req.body || {};
     const apiKey = process.env.GEMINI_API_KEY;
-
     const detailedPrompt = prompt || `A professional, ultra-high quality, editorial advertising photo for a luxury salon promoting "${serviceName}" in the "${category || 'Beauty & Wellness'}" category. Aesthetic: ${style || 'Luxury Chic & Modern Elegance'}, warm studio lighting, pristine clean background, 8k resolution commercial photoshoot.`;
-
     if (!apiKey) {
-      return res.json({
-        success: false,
-        fallbackNotice: "No GEMINI_API_KEY configured. Using high-resolution curated asset.",
-        imageUrl: null,
-        promptUsed: detailedPrompt
-      });
+      throw new ApiUnavailableError('Image generation is not configured on this server. Set GEMINI_API_KEY.', 'ai_unavailable');
     }
-
-    const ai = new GoogleGenAI({ apiKey });
     const validAspectRatios = ["1:1", "3:4", "4:3", "9:16", "16:9"];
-    const chosenAspect = validAspectRatios.includes(aspectRatio) ? aspectRatio : "1:1";
-
-    const response = await ai.models.generateContent({
-      model: 'imagen-3.0-generate-001',
-      contents: {
-        parts: [{ text: detailedPrompt }],
-      },
-      config: {
-        imageConfig: {
-          aspectRatio: chosenAspect,
-        },
-      },
-    });
-
+    if (!validAspectRatios.includes(aspectRatio)) {
+      throw new ApiValidationError('aspectRatio must be one of ' + validAspectRatios.join(', '), { field: 'aspectRatio' });
+    }
     let generatedImageUrl: string | null = null;
-    if (response.candidates && response.candidates[0]?.content?.parts) {
-      for (const part of response.candidates[0].content.parts) {
-        if (part.inlineData && part.inlineData.data) {
-          generatedImageUrl = `data:${part.inlineData.mimeType || 'image/png'};base64,${part.inlineData.data}`;
-          break;
+    try {
+      const ai = new GoogleGenAI({ apiKey });
+      const response = await ai.models.generateContent({
+        model: 'imagen-3.0-generate-001',
+        contents: { parts: [{ text: detailedPrompt }] },
+        config: { imageConfig: { aspectRatio } },
+      });
+      if (response.candidates && response.candidates[0]?.content?.parts) {
+        for (const part of response.candidates[0].content.parts) {
+          if (part.inlineData && part.inlineData.data) {
+            generatedImageUrl = `data:${part.inlineData.mimeType || 'image/png'};base64,${part.inlineData.data}`;
+            break;
+          }
         }
       }
+    } catch (err) {
+      if (err instanceof Error && typeof (err as any).status === 'number' && (err as any).status >= 400 && (err as any).status < 600) throw err;
+      throw new ApiServerError('Failed to generate promotional image. Please try again.', err);
     }
-
     if (generatedImageUrl) {
-      return res.json({
-        success: true,
-        imageUrl: generatedImageUrl,
-        promptUsed: detailedPrompt,
-      });
-    } else {
-      return res.json({
-        success: false,
-        imageUrl: null,
-        promptUsed: detailedPrompt,
-        notice: "Image generation model returned without an inline image part; using curated backup."
-      });
+      return res.status(200).json({ success: true, imageUrl: generatedImageUrl, promptUsed: detailedPrompt });
     }
-  } catch (err: any) {
-    console.warn("Gemini Image generation error:", err?.message || err);
-    return res.json({
-      success: false,
-      imageUrl: null,
-      error: "Failed to generate promotional image with AI. Please try again.",
-    });
-  }
-}));
-
+    throw new ApiInvalidStateError('Image generation did not produce an image. Please try again.');
+  }));
 app.post("/api/generate-promo-copy", withRequestTimeout(API_REQUEST_TIMEOUT_MS), asyncRoute(async (req, res) => {
-  try {
-    const { businessName, serviceName, price, offer, city, discountPercent } = req.body;
-    const apiKey = process.env.GEMINI_API_KEY;
-
-    if (!apiKey) {
-      return res.json({
-        whatsapp: `✨ *EXCLUSIVE SALON OFFER* ✨\n\nHey beautiful! Treat yourself to *${serviceName || 'Signature Service'}* at *${businessName || 'Arts By Uma'}* in ${city || 'Indiranagar, Bengaluru'}.\n\n🎉 *Special Offer*: ${offer || `${discountPercent || 20}% OFF this week!`}\n💰 *Price*: ₹${price ? Number(price).toLocaleString('en-IN') : 'Special Rate'}\n\n📍 Visit us at: ${city || 'Indiranagar, Bengaluru'}\n📲 Reserve your slot now before slots fill up!`,
-        instagramCaption: `✨ Glow up season is here! ✨\n\nExperience pure relaxation with our signature *${serviceName || 'Service'}* at ${businessName || 'Arts By Uma'}.\n\n💎 *Special Deal*: ${offer || `Enjoy ${discountPercent || 20}% OFF for a limited time!`}\n⭐ Price: ₹${price ? Number(price).toLocaleString('en-IN') : 'Special Rate'}\n\n📍 ${city || 'Bengaluru'} | ⏰ Limited slots available\n\n👇 Tap the link in bio to book your appointment!\n\n#ArtsByUma #SalonOffers #Beauty #SelfCare #GlowUp #HairAndSkin #BridalBeauty #SalonDeals`,
-        headline: `Transform Your Look with ${serviceName || 'Signature Style'}`,
-        badgeText: offer ? offer.toUpperCase() : `SPECIAL ${discountPercent || 20}% OFF`
-      });
+    // Phase 12 hardened: validated input, no 200-with-fallback.
+    const { businessName, serviceName, price, offer, city, discountPercent } = req.body || {};
+    if (typeof businessName !== 'string' || businessName.trim().length < 2) {
+      throw new ApiValidationError('businessName is required.', { field: 'businessName' });
     }
-
-    const ai = new GoogleGenAI({ apiKey });
-    const prompt = `You are an elite beauty salon copywriter. Create promotional copy for:
+    if (typeof serviceName !== 'string' || serviceName.trim().length < 2) {
+      throw new ApiValidationError('serviceName is required.', { field: 'serviceName' });
+    }
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      throw new ApiUnavailableError('AI copy generation is not configured on this server. Set GEMINI_API_KEY.', 'ai_unavailable');
+    }
+    let parsed: any;
+    try {
+      const ai = new GoogleGenAI({ apiKey });
+      const prompt = `You are an elite beauty salon copywriter. Create promotional copy for:
 Salon: ${businessName}
 Service: ${serviceName}
-Price: ₹${price}
+Price: ₹${price ?? 'TBD'}
 Offer: ${offer || `${discountPercent || 20}% OFF`}
 City: ${city || 'India'}
 
 Return strictly JSON with keys: whatsapp, instagramCaption, headline, badgeText.`;
-
-    const response = await ai.models.generateContent({
-      model: 'gemini-1.5-flash',
-      contents: prompt,
-      config: { responseMimeType: 'application/json' }
-    });
-
-    const text = response.text;
-    if (text) {
-      return res.json(JSON.parse(text));
-    }
-    throw new Error("Empty copy response");
-  } catch (err) {
-    return res.json({
-      whatsapp: `✨ *EXCLUSIVE SALON OFFER* ✨\n\nHey beautiful! Treat yourself to *${req.body.serviceName || 'our signature treatment'}* at *${req.body.businessName || 'Arts By Uma'}*.\n\n🎉 *Special Deal*: ${req.body.offer || 'Exclusive Discount This Week'}\n💰 *Price*: ₹${req.body.price || 'Special Rate'}\n\n📲 Book your appointment now!`,
-      instagramCaption: `✨ Elevate your everyday glow! ✨\n\nBook your *${req.body.serviceName || 'treatment'}* today at ${req.body.businessName || 'Arts By Uma'}.\n\n👇 Tap link in bio to book your appointment!`,
-      headline: `Special Offer: ${req.body.serviceName || 'Signature Service'}`,
-      badgeText: req.body.offer ? req.body.offer.toUpperCase() : 'LIMITED SPECIAL'
-    });
-  }
-}));
-
-app.post("/api/youtube/fetch-videos", withRequestTimeout(API_REQUEST_TIMEOUT_MS), asyncRoute(async (req, res) => {
-  try {
-    const { channelUrl, maxResults = 10 } = req.body;
-    const apiKey = process.env.YOUTUBE_API_KEY || process.env.YOUTUBE_DATA_API_KEY || '';
-
-    if (!apiKey || apiKey === 'YOUR_YOUTUBE_DATA_API_KEY') {
-      return res.json({
-        success: false,
-        notice: 'YouTube Data API key is not configured. Please set YOUTUBE_API_KEY.',
-        videos: []
+      const response = await ai.models.generateContent({
+        model: 'gemini-1.5-flash',
+        contents: prompt,
+        config: { responseMimeType: 'application/json' },
       });
+      if (!response.text) throw new ApiServerError('AI provider returned an empty response.');
+      parsed = JSON.parse(response.text);
+    } catch (err) {
+      if (err instanceof Error && typeof (err as any).status === 'number' && (err as any).status >= 400 && (err as any).status < 600) throw err;
+      throw new ApiServerError('Failed to generate promotional copy. Please try again.', err);
     }
-
-    // Extract channel handle or ID from URL
+    return res.status(200).json(parsed);
+  }));
+app.post("/api/youtube/fetch-videos", withRequestTimeout(API_REQUEST_TIMEOUT_MS), asyncRoute(async (req, res) => {
+    // Phase 12 hardened: 400 for bad input, 503 when API key missing, 500 on fetch/parse errors.
+    const { channelUrl, maxResults = 10 } = req.body || {};
+    if (typeof maxResults !== 'number' || maxResults < 1 || maxResults > 50) {
+      throw new ApiValidationError('maxResults must be an integer between 1 and 50.', { field: 'maxResults' });
+    }
+    const apiKey = process.env.YOUTUBE_API_KEY || process.env.YOUTUBE_DATA_API_KEY || '';
+    if (!apiKey || apiKey === 'YOUR_YOUTUBE_DATA_API_KEY') {
+      throw new ApiUnavailableError('YouTube Data API key is not configured. Set YOUTUBE_API_KEY.', 'youtube_unavailable');
+    }
     let query = '';
-    if (channelUrl) {
+    if (channelUrl && typeof channelUrl === 'string') {
       const matchHandle = channelUrl.match(/youtube\.com\/@([\w_-]+)/);
       const matchChannelId = channelUrl.match(/youtube\.com\/channel\/([\w_-]+)/);
-      if (matchHandle) {
-        query = matchHandle[1];
-      } else if (matchChannelId) {
-        query = matchChannelId[1];
-      } else if (channelUrl.includes('@')) {
-        query = channelUrl.split('@').pop()?.split('/')[0] || '';
-      }
+      if (matchHandle) query = matchHandle[1];
+      else if (matchChannelId) query = matchChannelId[1];
+      else if (channelUrl.includes('@')) query = channelUrl.split('@').pop()?.split('/')[0] || '';
     }
-
-    // Try to search by handle via YouTube Data API
+    if (!query) {
+      throw new ApiValidationError('Could not extract a channel handle or id from channelUrl.', { field: 'channelUrl' });
+    }
+    const searchUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&channelType=any&q=${encodeURIComponent(query)}&maxResults=${maxResults}&key=${apiKey}`;
     let videos: any[] = [];
-    const searchUrl = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&channelType=any&q=${encodeURIComponent(query || 'salon')}&maxResults=${maxResults}&key=${apiKey}`;
-    
     try {
       const response = await fetch(searchUrl);
+      if (!response.ok) throw new ApiServerError(`YouTube API responded with HTTP ${response.status}.`);
       const data = await response.json();
+      if (data.error) throw new ApiServerError(`YouTube API error: ${data.error?.message || 'unknown'}`);
       if (data.items && data.items.length > 0) {
         videos = data.items.map((item: any) => ({
           youtubeUrl: `https://www.youtube.com/watch?v=${item.id.videoId}`,
@@ -706,20 +676,19 @@ app.post("/api/youtube/fetch-videos", withRequestTimeout(API_REQUEST_TIMEOUT_MS)
           categoryTag: 'SHORT',
           isOwnerVideo: false,
           views: 'Auto-fetched via YouTube Data API',
-          transformationTag: 'Auto-Fetched Reel'
+          transformationTag: 'Auto-Fetched Reel',
         }));
       }
-    } catch (err: any) {
-      console.warn('YouTube API fetch error:', err?.message || err);
+    } catch (err) {
+      if (err instanceof Error && typeof (err as any).status === 'number' && (err as any).status >= 400 && (err as any).status < 600) throw err;
+      throw new ApiServerError('Failed to fetch videos from YouTube. Please try again.', err);
     }
-
-    return res.json({ success: true, videos, notice: videos.length ? `Fetched ${videos.length} videos from YouTube.` : 'No videos found for this channel.' });
-  } catch (err: any) {
-    console.warn('YouTube fetch endpoint error:', err?.message || err);
-    return res.json({ success: false, notice: 'Failed to fetch videos from YouTube.', videos: [] });
-  }
-}));
-
+    return res.status(200).json({
+      success: true,
+      videos,
+      notice: videos.length ? `Fetched ${videos.length} videos from YouTube.` : 'No videos found for this channel.',
+    });
+  }));
 app.post("/api/fetch-youtube-meta", withRequestTimeout(API_REQUEST_TIMEOUT_MS), asyncRoute(handleFetchYouTubeMetadata));
 
 // ============================================================================

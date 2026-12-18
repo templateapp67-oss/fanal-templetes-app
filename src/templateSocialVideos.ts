@@ -1,6 +1,6 @@
 import { SocialVideo, VideoCategoryTag } from './types';
 
-// Per-template default YouTube videos & shorts for all 27 business categories.
+// Per-template default YouTube videos & shorts for all registered business categories.
 // Each category gets unique URLs, titles, thumbnails, tags, and channel context.
 
 export const TEMPLATE_DEFAULT_VIDEOS: Record<string, SocialVideo[]> = {
@@ -66,8 +66,8 @@ export const TEMPLATE_DEFAULT_VIDEOS: Record<string, SocialVideo[]> = {
     { id: 'aws-v2', youtubeUrl: 'https://www.youtube.com/watch?v=L_LUpnjgPso', videoId: 'L_LUpnjgPso', title: 'Dhanwantharam Abhyangam Deep Tissue Ritual', description: 'Nadi Pariksha-guided classical full body oil therapy.', channelTitle: 'Sattva Ayurveda', thumbnailUrl: 'https://images.unsplash.com/photo-1540555700478-4be289fbecef?auto=format&fit=crop&w=600&q=80', categoryTag: 'LONG', isOwnerVideo: false, views: '16.2k views', transformationTag: 'Abhyangam' },
   ],
   luxury_hair_salon: [
-    { id: 'lhx-v1', youtubeUrl: 'https://www.youtube.com/shorts/3JZ_D3ELwOQ', videoId: '3JZ_D3ELwOQ', title: 'French Balayage & Gloss Reveal', description: 'Hand-painted balayage with a liquid-light tonal gloss.', channelTitle: 'Maison Éclat', thumbnailUrl: 'https://images.unsplash.com/photo-1562322140-8baeececf3df?auto=format&fit=crop&w=600&q=80', categoryTag: 'SHORT', isOwnerVideo: true, views: '52.7k views', transformationTag: 'Balayage' },
-    { id: 'lhx-v2', youtubeUrl: 'https://www.youtube.com/watch?v=fJ9rUzIMcZQ', videoId: 'fJ9rUzIMcZQ', title: 'Precision Sculpt & Couture Blowout', description: 'Bespoke hair mapping with haute-couture finishing.', channelTitle: 'Maison Éclat', thumbnailUrl: 'https://images.unsplash.com/photo-1560066984-138dadb4c035?auto=format&fit=crop&w=600&q=80', categoryTag: 'LONG', isOwnerVideo: false, views: '14.9k views', transformationTag: 'Precision Cut' },
+    { id: 'lhx-v1', youtubeUrl: 'https://www.youtube.com/shorts/3JZ_D3ELwOQ', videoId: '3JZ_D3ELwOQ', title: 'VIP Signature Experience', description: 'A premium, all-purpose client journey—ready to become your own showcase.', channelTitle: 'VIP Black & Gold', thumbnailUrl: 'https://images.unsplash.com/photo-1540555700478-4be289fbecef?auto=format&fit=crop&w=600&q=80', categoryTag: 'SHORT', isOwnerVideo: true, views: '52.7k views', transformationTag: 'VIP Experience' },
+    { id: 'lhx-v2', youtubeUrl: 'https://www.youtube.com/watch?v=fJ9rUzIMcZQ', videoId: 'fJ9rUzIMcZQ', title: 'Private Concierge Care', description: 'Showcase your own beauty, grooming, spa or wellness service here.', channelTitle: 'VIP Black & Gold', thumbnailUrl: 'https://images.unsplash.com/photo-1515377905703-c4788e51af15?auto=format&fit=crop&w=600&q=80', categoryTag: 'LONG', isOwnerVideo: false, views: '14.9k views', transformationTag: 'Concierge Care' },
   ],
   bridal_makeover_studio: [
     { id: 'bms-v1', youtubeUrl: 'https://www.youtube.com/shorts/kJQP7kiw5Fk', videoId: 'kJQP7kiw5Fk', title: 'HD Airbrush Bridal Reveal', description: 'Sweatproof airbrush glam with a camera-ready glow.', channelTitle: 'Rose & Ivory', thumbnailUrl: 'https://images.unsplash.com/photo-1583391733956-3750e0ff4e8b?auto=format&fit=crop&w=600&q=80', categoryTag: 'SHORT', isOwnerVideo: true, views: '58.4k views', transformationTag: 'Bridal Glam' },
@@ -115,7 +115,22 @@ export const TEMPLATE_DEFAULT_VIDEOS: Record<string, SocialVideo[]> = {
   ]
 };
 
+/** Mock cards intentionally use a labelled sample player, not unrelated music
+ * presented as real customer results. Owners replace these with their own links. */
+TEMPLATE_DEFAULT_VIDEOS.vip_black_gold = (TEMPLATE_DEFAULT_VIDEOS.luxury_hair_salon || []).map(video => ({ ...video, id: `vip-${video.id}` }));
+
 export function getDefaultVideosForTemplate(categoryId?: string): SocialVideo[] {
-  if (!categoryId) return [];
-  return TEMPLATE_DEFAULT_VIDEOS[categoryId] || [];
+  const source = TEMPLATE_DEFAULT_VIDEOS[categoryId || ''] || [];
+  if (!source.length) return [];
+  const cards = source.map(video => ({
+    ...video, isOwnerVideo: false, isDemo: true, views: undefined,
+    videoId: 'aqz-KE-bpKQ',
+    youtubeUrl: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ',
+    title: `Demo • ${video.title}`,
+    description: 'Template mock content. The player uses a sample animation, not client footage. Replace with your own YouTube link before publishing.',
+  }));
+  if (!cards.some(v => v.categoryTag !== 'SHORT')) {
+    cards.push({ ...cards[0], id: `${categoryId}-showcase-demo`, categoryTag: 'SHOWCASE', title: `Demo • ${source[0].channelTitle} showcase` });
+  }
+  return cards;
 }
