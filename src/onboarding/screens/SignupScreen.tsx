@@ -7,6 +7,7 @@ import {
   type OnboardingSupabaseClient,
 } from '../lib/auth';
 import { createSingleFlight, validateSignup } from '../lib/flow';
+import { ReferralLinkNotice } from './ReferralLinkNotice';
 import { logPasswordLengths } from '../../lib/authPasswordDiagnostics';
 
 // ============================================================================
@@ -64,6 +65,8 @@ export const SignupScreen: React.FC<{
   referralState?: 'checking' | 'valid' | 'invalid' | 'none';
   onDone?: () => void;
   onGoLogin?: () => void;
+  referralCode?: string;
+}> = ({ client, onDone, onGoLogin, prepareAttribution, referralCode = '' }) => {
   /** Keeps a shared/edited code available if routing causes a full-page change. */
   onReferralCodeChange?: (value: string) => void;
 }> = ({ client, onDone, onGoLogin, prepareAttribution, referralCode = '', referralState = 'none', onReferralCodeChange }) => {
@@ -150,6 +153,7 @@ export const SignupScreen: React.FC<{
         </>
       }
     >
+      <ReferralLinkNotice code={referralCode} context="signup" />
       {displayedReferralState === 'checking' && <FormAlert tone="success">Checking referral code…</FormAlert>}
       {displayedReferralState === 'valid' && (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-sm font-semibold text-emerald-800">
