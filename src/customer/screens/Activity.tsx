@@ -1,3 +1,4 @@
+import {BusinessNotificationLink} from '../../components/BusinessNotificationLink';
 // ============================================================================
 // Activity: notifications, favourites, and the data-source panel.
 //
@@ -68,6 +69,7 @@ export const ActivityScreen: React.FC<ActivityProps> = ({ userId, email, accentH
 
   return (
     <div className="space-y-4">
+      <BusinessNotificationLink />
       <SectionTitle title="Activity" subtitle="Notifications come from `in_app_notifications`; favourites are your booking history plus this device's pins." />
       <div className="flex gap-1.5" role="tablist">
         {items.map((item) => {
